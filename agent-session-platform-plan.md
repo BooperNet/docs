@@ -2,278 +2,303 @@
 
 ## Goal
 
-Build a reusable, single-machine environment for asynchronous agent work across
-multiple applications. A persistent dev container hosts the orchestrator and
-agent runtime. The user manages plans of dependent tasks, and Workbench
-schedules ready work against the available Claude Code subscription quota.
-For each task, it creates a Git worktree, performs the work, then pushes a
-branch and opens a pull request. The user can message the orchestrator and
-follow progress from a browser on different devices.
+Run AI agent work across several repositories with as much autonomy as is
+safe. Agents should be able to do almost anything inside their own workspace
+on their own. The places where their actions leave that workspace (network,
+credentials, merges, deployments) are controlled, approved by the user, and
+recorded.
 
-The initial host is a Mac running Podman. The container has one predefined
-resource profile and network policy shared by all tasks. The design should be
-portable to a dedicated Linux host later.
+This is an experiment in managing AI workflows securely. Its success measure
+is how much an agent can do unattended without the user giving up control of
+anything that matters.
 
-## Current starting point
+## Concepts
 
-- The `hello` repo is a small containerized service used to test the
-  Cloudflare Tunnel.
-- The `infra` repo manages the `boopernet.dev` Cloudflare zone, Tunnel, DNS
-  routes, Cloudflare Access, and the local Podman connector.
-- The connector and `hello` service use the shared `boopernet-tunnel` network.
-- The Terraform route map creates DNS and Tunnel ingress, but routes are not
-  automatically protected by Access. Access must be configured for each
-  control-plane hostname before it is exposed.
-- The existing Tunnel network provides inbound app routing; it does not
-  enforce outbound domain restrictions.
+- **Workbench**: one isolated container where an agent works. It has a set of
+  repositories, a network policy, and a set of credentials. A workbench runs
+  either interactive sessions or non-interactive runs.
+- **Control plane** (name TBD): the one trusted service that creates and
+  manages workbenches. It holds the credentials, enforces network policy,
+  handles agent requests, shows pull requests and deployments for approval,
+  and schedules work from plans.
+- **Egress gateway**: the workbench's only way out to the network. It enforces
+  the allowlist and adds credentials to outgoing requests.
+- **Plan**: a set of GitHub issues with dependencies, priorities, acceptance
+  criteria, and a usage estimate.
 
-Keep the platform implementation, including its web UI and runtime, in the
-`workbench` repo. Continue to manage Cloudflare and host deployment in the
-existing `infra` repo, and use this docs repo for design and operating
-documentation.
+## Design principles
 
-## Proposed architecture
+1. **Freedom inside, control at the edges.** Inside a workbench the agent can
+   install, build, test, commit, and run anything. Network access,
+   credentials, merges, and deployments are the controlled boundaries.
+2. **Agents ask; the user decides.** An agent that is missing access requests
+   it from the control plane instead of failing or working around it. The user
+   approves or denies, and the decision is recorded.
+3. **Agents never hold raw secrets where avoidable.** Credentials are added to
+   requests by the egress gateway on approved hosts. A workbench holds only
+   worthless placeholders.
+4. **Each workbench gets only what its task needs.** Separate containers,
+   networks, tokens, and allowlists for each workbench. Nothing is shared
+   between workbenches by default.
+5. **The control plane is the crown jewel.** It is the only component with
+   privileged access. Workbenches can reach only its narrow request API.
+6. **Everything is auditable.** Every request, approval, injected credential
+   use, and state change is recorded.
+
+## Architecture
 
 ```text
-Browser on phone/laptop
-        |
-        | HTTPS, authenticated by Cloudflare Access
-        v
-Cloudflare Tunnel on the host
-        |
-        v
-One persistent dev container
-  - Web UI and API
-  - Orchestrator and agent runtime
-  - Plan, task queue, and quota-aware scheduler
-  - Durable plan, run, message, usage, and event store
-  - Git worktree and PR workflow
-        |
-        +---- scheduled task A worktree (same container and security boundary)
-        +---- scheduled task B worktree (same container and security boundary)
+Phone / laptop
+  |  claude.ai/code or Claude app (interactive sessions, via Remote Control)
+  |  Control plane UI (HTTPS, Cloudflare Access)
+  v
+Cloudflare Tunnel ──> Control plane (trusted)
+                        - workbench lifecycle (Podman API)
+                        - secret store, GitHub App key
+                        - plans, scheduler, approvals, audit log
+                        - request API / MCP server for agents
+                        - login console (interactive Claude login)
+                        |
+        ┌───────────────┼────────────────┐
+        v               v                v
+   Workbench A      Workbench B      Workbench C      (internal networks only)
+        |               |                |
+        └──── Egress gateway (per-workbench allowlist + credential injection)
+                        |
+                        v
+     Anthropic, GitHub, package registries, approved hosts
 ```
 
-The browser UI is the initial user channel. It sends messages through an
-authenticated API and receives live updates through server-sent events (SSE).
-SQLite is the source of truth, so reconnecting devices can retrieve messages
-and events missed while offline.
+- Each workbench is on its own internal Podman network with no route out
+  except through the egress gateway, plus a narrow path to the control plane's
+  request API.
+- Workbenches are never on `boopernet-tunnel`. Only the control plane UI has a
+  Tunnel route, and that route has its own Access application.
+- The control plane talks to Podman through its API socket. No workbench ever
+  sees that socket.
 
-Plans contain tasks with dependencies, priorities, acceptance criteria, and
-status. The scheduler selects dependency-ready tasks and decides when to run
-them based on configured usage limits, observed provider usage, and any
-reserved quota for interactive work. The UI shows the plan, queue, schedule,
-and the source and freshness of quota information.
+## Session modes
 
-Each task has a durable conversation, status, usage record, event history, and
-its own Git worktree and branch. User messages go to the orchestrator, which
-can respond, request approval, or run agent work in the task's worktree. The
-agent reports progress, questions, and results through the orchestrator. On
-completion, the system pushes the branch and creates a pull request for human
-review. Eligible pull requests may be auto-merged by a trusted merge path
-after repository protections and required checks pass; the task agent cannot
-bypass those gates.
+| | Interactive | Non-interactive |
+| --- | --- | --- |
+| Interface | Remote Control (claude.ai/code, Claude app) | Control plane UI (streamed logs) |
+| Runs as | `claude remote-control --spawn worktree` | `claude -p --output-format stream-json` |
+| Claude auth | Full claude.ai login (see below) | Long-lived token from `claude setup-token` |
+| Started by | User | Scheduler or user |
+| Questions and approvals | Answered in the Claude app | Run stops in a `blocked` state; resumed with `claude -p --resume` |
 
-Worktrees prevent checkout and branch collisions, but tasks still share the
-container's operating system, processes, credentials, network, and resource
-limits. They are workflow isolation, not a security sandbox.
+A non-interactive run that needs human judgement should stop and wait rather
+than guess. Resuming a headless session interactively through Remote Control
+(`--session-id`/`--continue`) is worth testing; see Open questions.
 
-## Security principles and accepted tradeoffs
+### Claude authentication
 
-- Expose only the control-plane UI/API through the Cloudflare Tunnel. Do not
-  expose container-management APIs or unrelated host services.
-- Add a dedicated Cloudflare Access application and policy for the
-  control-plane hostname before adding its Tunnel route. Verify that direct
-  access is denied and that the origin cannot be reached around Access.
-- Use one reviewed, fixed outbound allowlist for the container. Enforce it
-  outside the agent process with a proxy or host-level policy; DNS filtering
-  alone is insufficient. Every task inherits the same allowed destinations.
-- Keep the container off the host's Podman socket, home directory, SSH agent,
-  and unrelated credentials. It should not be able to create privileged
-  containers or administer the host.
-- Treat all code executed by an agent as able to access the container's
-  workspaces, processes, configured network, and any credentials made
-  available inside it. Worktrees do not reduce this access.
-- Do not put Proton Pass authentication or a broad `pass-cli` session in the
-  agent container. Use `pass-cli` from trusted host-side setup for operator
-  tasks. If a test secret must be available to agent-run code, use a
-  disposable, least-privileged test credential and assume it can be exposed.
-- Use a narrowly scoped GitHub App or equivalent for branch pushes and PR
-  creation, with no merge-bypass or repository-administration permissions.
-  Prefer keeping its credential outside the agent process and exposing only a
-  constrained publishing operation. If the credential is accessible inside
-  the container, assume any task can read or exfiltrate it.
-- Keep merge authority outside the task agent. Auto-merge may be enabled only
-  for repositories with required checks and branch protections configured;
-  merge only when all required checks and any configured review gates pass.
-  Never let the agent bypass these rules or change repository protections.
-- Never put credentials in prompts, images, source control, Terraform state,
-  or retained logs. Redact secrets from logs and review PRs according to the
-  repository's merge policy.
-- Schedule within the Claude Code subscription's documented limits. Use
-  supported usage signals when available; do not scrape undocumented endpoints
-  or use multiple sessions/accounts to bypass limits. If remaining quota or
-  reset timing is unknown, the scheduler must use a conservative configured
-  budget or pause for user input rather than claim precise availability.
-- Persist an auditable record of user commands, approvals, task actions, and
-  results.
+- **Non-interactive:** the control plane creates a `setup-token` once and
+  provides it to each non-interactive workbench as `CLAUDE_CODE_OAUTH_TOKEN`.
+  The token can only make model requests. Treat it as readable by the agent.
+- **Interactive:** Remote Control rejects that token and requires a full
+  claude.ai login. The control plane provides a **login console**: a browser
+  terminal (for example xterm.js over a WebSocket) attached through the
+  Podman exec API to `claude auth login` in the workbench. The user opens the
+  login URL on their phone and pastes the code back. The console runs only the
+  login command and the first-run Remote Control prompts, never a general
+  shell.
+- The login lives in the workbench's home volume and survives restarts.
+  Whether one login can be shared across workbenches without the refresh
+  tokens invalidating each other is untested.
 
-This design is intended initially for one trusted user and known repositories.
-It accepts a larger blast radius than one-container-per-task isolation in
-exchange for simpler startup and operations. Do not run untrusted
-third-party code or provide production credentials in this environment.
+## Credentials and secret injection
+
+The egress gateway is an HTTPS proxy that, for approved hosts, decrypts the
+request, replaces a placeholder credential with the real one, and re-encrypts
+it.
+
+- Each workbench trusts the gateway's private CA (`SSL_CERT_FILE`,
+  `NODE_EXTRA_CA_CERTS`, `GIT_SSL_CAINFO`).
+- Workbench environment variables hold placeholders, for example
+  `GH_TOKEN=wb-placeholder-github`. The gateway swaps the placeholder for the
+  real value only in the auth header, and only on hosts bound to that secret.
+  A placeholder sent anywhere else is worthless.
+- GitHub uses a **GitHub App**. The gateway mints short-lived installation
+  tokens limited to the workbench's repositories and permissions, and
+  refreshes them. Git over HTTPS and `gh` work unchanged.
+- Anthropic traffic (Remote Control and the model API) passes through without
+  decryption.
+- Every injected request is logged with workbench, host, method, and path.
+  Rules can also limit methods or paths per secret (for example, no `DELETE`,
+  no repository-settings endpoints).
+
+Limits, which need a fallback:
+
+- Injection stops theft of the raw secret, not misuse. The agent can still do
+  anything the credential allows on the approved host, so scopes must stay
+  narrow.
+- It only works for credentials sent in HTTP headers. SSH, database
+  protocols, request signing (for example AWS SigV4), and clients that pin
+  certificates need either a gateway-side implementation or a secret file in
+  the workbench, which is then treated as exposed.
+- Secret files are written by the control plane directly into the workbench
+  (for example a tmpfs file), never returned through an MCP tool. Tool results
+  end up in the session transcript, which Remote Control stores at Anthropic.
+
+Initial implementation: mitmproxy with an addon for allowlist and injection,
+configured by the control plane. Replace it with a purpose-built proxy if
+needed.
+
+## Network policy
+
+- Default deny. Each workbench has an allowlist of domains. A base set is
+  shared (Anthropic endpoints, GitHub, the package registries the workbench
+  uses), plus per-workbench additions.
+- Enforcement is at the network layer: the internal network has no route out,
+  so ignoring the proxy settings doesn't help. Test for leaks through direct
+  IP, DNS, and non-HTTP protocols.
+- The gateway filters by domain. URL paths are only filtered on hosts where it
+  decrypts traffic.
+- Allowlist changes take effect without restarting the workbench.
+
+## Agent requests
+
+The control plane serves an MCP server to each workbench, authenticated with a
+token per workbench. Tools:
+
+- `request_egress(domain, reason)`
+- `request_secret(name, scope, reason)`
+- `request_repo(repo, permission, reason)`
+- `report_status(state, summary)`
+
+Requests appear in the control plane, with push notifications to the user, and
+are approved, denied, or approved with changes (for example a narrower scope or
+an expiry). The approval screen shows the exact domain, secret, and scope. The
+agent's `reason` is shown as untrusted text, because code in a repository can
+influence what the agent writes. Interactive sessions wait for the answer.
+Non-interactive runs stop in the `blocked` state and are resumed after the
+decision.
+
+## Plans and scheduling
+
+- Plans are GitHub issues. Sub-issues and "blocked by" links express
+  dependencies, and a GitHub Project holds priority and status. GitHub is the
+  source of truth; the control plane reads and updates it.
+- Each issue has acceptance criteria and a usage estimate. The scheduler only
+  starts an issue whose dependencies are closed.
+- **Quota applies only to scheduled work.** Before starting a run, the
+  scheduler checks the current usage reading and the plan's estimate, keeps a
+  reserve for interactive work, and defers if the remainder isn't enough.
+- After each run it records the actual usage reported by
+  `claude -p --output-format json` against the estimate, so later estimates
+  improve.
+- If no reliable usage reading is available, it uses a conservative
+  configured budget and shows that the number is an estimate.
+
+## Pull requests and deployments
+
+- Workbenches push branches and open PRs as the GitHub App. They can't merge,
+  change repository settings, or touch workflows.
+- The control plane lists open PRs across managed repositories with checks and
+  diffs. The user approves through GitHub OAuth as themselves, so approvals
+  come from the user's identity, never the bot's.
+- Deployments use GitHub environments with required reviewers. The control
+  plane shows pending deployments and approves them through the GitHub API.
+- Updates arrive by GitHub webhook (a Tunnel path that skips Access and checks
+  GitHub's signature instead) or by polling.
+- Repository rules on `main`: require a PR, the user's approval, and passing
+  checks, with no bypass.
+
+## Trust zones and accepted risks
+
+| Zone | Holds | Reachable from |
+| --- | --- | --- |
+| Control plane | Podman socket, GitHub App key, secret store, user's GitHub OAuth session, audit log | User through Access; workbenches only to the request API |
+| Egress gateway | Real credentials at injection time, CA key | Workbenches (proxy port only) |
+| Workbench | Code, placeholders, Claude auth, any approved secret files | Nothing inbound |
+
+Accepted for now:
+
+- The Podman socket gives the control plane control of the whole Podman VM,
+  including `cloudflared`. The control plane must not run agent-written code.
+- Claude auth inside a workbench is readable by its agent.
+- Repositories with CI that uses secrets on PRs (for example `infra`) stay out
+  of scope until PR workflows are shown to be safe from agent-written changes.
+- The host is a Mac with a 2 GB Podman machine. More than one or two
+  workbenches needs more RAM or the planned Linux host.
 
 ## Delivery plan
 
-### Phase 0: Decisions and threat model
+### Phase 0: Remote Control trial (done)
 
-- Choose the orchestrator/agent runtime and define its tool interface.
-- Confirm Podman as the initial runtime and document how the Mac's Podman
-  machine is managed.
-- Define the user identity and device access policy for Cloudflare Access.
-- Decide which repositories the container may clone or modify and classify
-  what source code, logs, and test data may leave the machine.
-- Select the fixed outbound allowlist and define the permitted GitHub
-  operations and test credentials.
-- Verify the supported Claude Code subscription authentication, automation
-  terms, usage signals, five-hour window behavior, and weekly limit/reset
-  behavior.
-- Define how much quota to reserve for interactive requests and what the
-  scheduler should do when quota data is stale or unavailable.
-- Decide whether tasks run serially for the MVP; worktrees alone do not make
-  concurrent execution safe.
+One hardened container running `claude remote-control --spawn worktree` under
+tmux, used from a phone. Confirmed that Remote Control can replace a custom
+session UI. Implemented in the `workbench` repo.
 
-**Exit criteria:** documented trust boundary, accepted shared-container risks,
-runtime assumptions, fixed allowlist, and credential policy. No production
-credentials are in scope. The quota input source, safety reserve, and
-pause/defer behavior are also defined.
+### Phase 1: Workbench template and non-interactive runs
 
-### Phase 1: Persistent dev container and local control plane
+- A workbench image and compose template that take repos, an allowlist, and
+  credentials as parameters.
+- Non-interactive runs with `claude -p` and a `setup-token`, started by hand
+  from an issue, with logs captured.
+- **Exit:** a run started from an issue produces a PR from a fresh workbench.
 
-- Create the `workbench` repo and a pinned dev-container image with a non-root
-  user and one explicit resource profile.
-- Add a minimal control-plane service and browser UI with plans, task status,
-  one conversation per task, and message history.
-- Store plans, tasks, messages, state transitions, quota observations, and
-  events durably in SQLite.
-- Add an authenticated API for sending user messages and retrieving history.
-- Stream live updates with SSE; ensure reconnects recover persisted events.
-- Keep the agent runtime and control plane in the same container, but avoid
-  mounting host credentials or the container-runtime socket.
+### Phase 2: Egress gateway and secret injection
 
-**Exit criteria:** a user can start a task, send follow-up messages
-asynchronously, disconnect, and later see the complete conversation and
-status.
+- Internal network per workbench, default-deny gateway, allowlist reload.
+- TLS interception for bound hosts, placeholder replacement, request logging.
+  Anthropic traffic passed through.
+- GitHub App with installation tokens limited per workbench, minted by the
+  gateway.
+- **Exit:** the agent can push and open PRs with no real token in the
+  workbench, and leak tests (direct IP, DNS, other protocols) fail.
 
-### Phase 2: Plan management, quota-aware scheduling, and task execution
+### Phase 3: Control plane MVP
 
-- Represent plans as tasks with dependencies, priority, acceptance criteria,
-  estimates, and user-visible status. Let the orchestrator propose plan
-  changes, with user approval for material changes.
-- Add a queue that runs only dependency-ready tasks and starts with one active
-  task at a time.
-- Track Claude Code usage per task and across both the rolling five-hour and
-  weekly windows. Record the source, timestamp, and confidence of each usage
-  observation.
-- Schedule against configurable safety caps below the subscription limits,
-  with an optional reserve for interactive tasks. Defer queued work when
-  observed or estimated usage reaches a cap, and resume when the next
-  eligible window is available.
-- Show quota estimates and their freshness in the UI. Make pause, resume,
-  reprioritize, and run-next controls explicit; do not silently discard work
-  when quota data is uncertain.
-- Create a clean Git worktree and branch for each task from a selected
-  repository and base commit.
-- Define task states, cancellation, timeouts, cleanup, and recovery after
-  container restart.
-- Persist task logs and returned artifacts, with secret redaction.
-- On completion, retain the worktree until PR creation and verification finish;
-  then clean it up according to a documented retention policy.
+- Service with Access application, Tunnel route, and in-service Access JWT
+  verification (`new-tunnel-service` skill).
+- Create, start, stop, and destroy workbenches; choose repos, allowlist, and
+  secrets.
+- PR list and approval through the user's GitHub OAuth; audit log.
+- **Exit:** a workbench can be created from the phone and its PR approved
+  there.
 
-**Exit criteria:** the user can maintain a dependency-aware plan; Workbench
-runs ready tasks only within configured quota reserves, records usage
-observations, and pauses or defers work when limits are near or uncertain.
-Each task uses its own branch and worktree, and failures leave no orphaned
-processes or ambiguous Git state.
+### Phase 4: Agent requests
 
-### Phase 3: Remote access from personal devices
+- Request MCP server, approval UI, push notifications, live allowlist and
+  secret updates, blocked and resumed non-interactive runs.
+- **Exit:** an agent missing a domain requests it, the user approves on the
+  phone, and the run continues.
 
-- Add a dedicated control-plane hostname and Cloudflare Access application in
-  `infra`; do not rely on the existing `hello` Access configuration.
-- Route only the control-plane service through the Tunnel.
-- Validate the Access identity at the control-plane boundary and ensure the
-  service is not reachable through an alternate public origin.
-- Test browser access, live updates, reauthentication, and reconnect behavior
-  from a phone and another computer.
+### Phase 5: Plans and scheduling
 
-**Exit criteria:** authorized devices can use the UI remotely; unauthorized
-users and direct-origin requests cannot.
+- Read plans from GitHub issues and projects; dependency-ready queue; usage
+  estimates and checks; recorded actual usage.
+- **Exit:** a plan with dependent issues runs unattended within its estimate
+  and stops when the quota check fails.
 
-### Phase 4: Fixed network policy and GitHub PR publishing
+### Phase 6: Interactive workbenches and deployments
 
-- Enforce and test the container's fixed, default-deny outbound allowlist.
-- Confirm the agent cannot bypass the egress policy through direct DNS,
-  alternate protocols, or an unintended host route.
-- Add branch push and PR creation through a narrowly scoped GitHub App or
-  constrained publisher operation.
-- Keep merge authority out of the task agent. Optionally enable a trusted
-  auto-merge path for repositories with branch protection and required checks;
-  it must not merge if a check or required approval is missing or failing.
-- Ensure the agent cannot bypass merge rules, change repository settings, or
-  access unrelated repositories.
-- Test with disposable repositories and synthetic credentials. Do not add
-  production secrets.
+- Login console; Remote Control workbenches created from the control plane.
+- Deployment approvals through GitHub environments.
+- **Exit:** an interactive workbench can be created and logged in to entirely
+  from the phone.
 
-**Exit criteria:** the agent can reach only approved destinations and create
-reviewable PRs only in explicitly authorized repositories. The agent cannot
-bypass merge rules or administer the host or repository; eligible PRs may be
-auto-merged only after all configured checks and review gates pass.
+### Phase 7: Hardening
 
-### Phase 5: Operational hardening
+- Backups of control plane data, retention, health checks and alerts, recovery
+  after host sleep and restart, credential rotation, upgrade procedure.
 
-- Add resource limits, health checks, alerts, and structured audit events.
-- Define retention and encrypted backup/restore for SQLite data, worktrees,
-  and artifacts.
-- Handle host sleep, container restart recovery, stale processes, and cleanup.
-- Document upgrades, credential rotation, incident response, and recovery.
-- Reassess the shared-container model before enabling untrusted repositories,
-  valuable secrets, or concurrent high-risk tasks.
+## Open questions and experiments
 
-**Exit criteria:** interrupted tasks recover predictably, stale processes and
-worktrees are handled, and the operator can diagnose and restore the service.
-
-## MVP boundary
-
-The first useful release supports one user, one host, one persistent container,
-a browser UI, one orchestrator, dependency-aware plans, and one active task at
-a time. The scheduler uses a conservative configurable budget and reserve for
-the Claude Code five-hour and weekly limits; it reports whether usage is
-provider-reported or estimated and pauses when the information is stale or
-uncertain. Tasks use Git worktrees in approved repositories, a fixed egress
-allowlist, Cloudflare Access for remote UI access, and local durable state.
-The system can push branches and open PRs. Automatic merging is disabled by
-default and may be enabled only for repositories with reliable required checks
-and branch protections; the task agent cannot bypass those safeguards.
-
-Start with non-sensitive or synthetic test credentials. Keep Proton Pass
-access outside the agent container. Do not initially build per-task
-containers, multi-tenant accounts, multi-host scheduling, a general-purpose
-chat platform, policy-free automatic merging, or high availability. The host
-must remain awake and connected while sessions run.
-
-## Open decisions
-
-- Which agent runtime and model/tool API will back the orchestrator?
-- Will the persistent dev container run directly under Podman on macOS or on a
-  dedicated Linux host?
-- Which package registries, source-control hosts, and test endpoints belong
-  on the fixed egress allowlist?
-- What supported Claude Code usage data can the scheduler rely on, and how
-  will it know when the five-hour and weekly windows reset?
-- How much quota should be reserved for interactive work, and can the user
-  override a scheduled run?
-- Which repositories can the GitHub App publish to, and should publishing be
-  a separate constrained service?
-- What concurrency level, if any, is safe within the shared container?
-- What test credentials are genuinely required, and how will they be
-  rotated?
-- What event, worktree, and artifact retention period is appropriate?
+- Can several workbenches share one claude.ai login, or does refresh token
+  rotation log them out of each other? If not, is one login per interactive
+  workbench acceptable?
+- Can a headless `claude -p` session be resumed under Remote Control?
+- What supported usage signal exists for the 5-hour and weekly windows, and
+  how fresh is it?
+- Which domains do Remote Control and Claude Code actually need? Measure with
+  the gateway in log-only mode before enforcing.
+- Does mitmproxy handle git, `gh`, npm, and pip with injected credentials
+  without breaking? Which tools need extra CA configuration?
+- How should the control plane get secrets from Proton Pass, given that
+  `pass-cli` needs an interactive login?
+- Can PR workflows in `infra` be changed so that agent-written PRs never get
+  secrets (for example, plan only on approved runs)?
+- Name for the control plane.
