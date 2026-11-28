@@ -357,10 +357,11 @@ One hardened container running `claude remote-control --spawn worktree` under
 tmux, used from a phone. Confirmed that Remote Control can replace a custom
 session UI. Implemented in the `workbench` repo.
 
-### Phase 1: Workbench template and headless runs (built, exit pending)
+### Phase 1: Workbench template and headless runs (done)
 
-Built in `workbench` PR #1 (`bin/wb`, `image/`). The exit test needs the
-`setup-token` and GitHub credentials.
+Built in `workbench` PR #1 (`bin/wb`, `image/`). Exit passed on 2026-11-28: a
+run on `hello#4` in a fresh workbench opened `hello#5` as the App's bot, using
+the subscription's `setup-token` (no API key).
 
 - A workbench image and compose template that take repos, an allowlist, and
   credentials as parameters.
@@ -368,12 +369,13 @@ Built in `workbench` PR #1 (`bin/wb`, `image/`). The exit test needs the
   from an issue, with logs captured.
 - **Exit:** a run started from an issue produces a PR from a fresh workbench.
 
-### Phase 2: Egress gateway and secret injection (built, exit pending)
+### Phase 2: Egress gateway and secret injection (done)
 
 Built in `workbench` PR #1 (`gateway/`). There is one gateway per workbench,
-on the workbench's internal network and its own egress network. Leak tests
-pass. Injection, repo scoping and deny rules have been checked with a fake
-token. The exit test needs the GitHub App.
+on the workbench's internal network and its own egress network. Exit passed
+with the real GitHub App: the push and PR used injected installation tokens,
+the 16 leak and policy checks pass, and merging the PR from inside the
+workbench (REST, GraphQL, `gh pr merge`) was refused.
 
 - Internal network per workbench, default-deny gateway, allowlist reload.
 - TLS interception for bound hosts, placeholder replacement, request logging.
@@ -383,9 +385,14 @@ token. The exit test needs the GitHub App.
 - **Exit:** the agent can push and open PRs with no real token in the
   workbench, and leak tests (direct IP, DNS, other protocols) fail.
 
-### Phase 3: Control plane MVP
+### Phase 3: Control plane MVP (built, deploy pending)
 
-UI mockup done (`workbench` PR #2).
+UI mockup in `workbench` PR #2; server, live UI, gateway and `wb` changes in
+`workbench` PR #3; Access application and route in `infra` PR #8. The server
+drives `bin/wb` (one implementation of policy and containers) through the
+Podman socket and shares `WB_HOME` with it. Checked locally against real
+Podman and GitHub; the exit test waits for the deploy (App client secret,
+infra apply, AUD secret).
 
 - Service with Access application, Tunnel route, and in-service Access JWT
   verification (`new-tunnel-service` skill).
@@ -447,12 +454,17 @@ UI mockup done (`workbench` PR #2).
   fail closed. Repository rules on `main` remain the primary control.
 - Podman machine virtiofs serves stale file contents to long-running
   processes, so policy updates are pushed into the gateway with exec rather
-  than through a bind-mounted file. The control plane should do the same.
+  than through a bind-mounted file. The control plane does the same (through
+  `wb`).
 - Do GitHub's sub-issue and dependency APIs cover creating and editing plans
   with the App and with user OAuth? Does the Projects API support setting the
   order of items?
 - How reliably can GraphQL requests be attributed to a repository (node ID
-  resolution), so the right per-repo token is used?
+  resolution), so the right per-repo token is used? *So far:* the gateway uses owner/name variables,
+  `repository(...)` literals and node IDs (resolved through the API with each
+  group's token, cached), refuses requests that span permission groups, and
+  falls back to the first group's token when nothing names a repo. Untested
+  with more than one group against GitHub (the App is on one repo).
 - Can a Remote Control session be started with a prompt, so an interactive
   workbench opens on an issue?
 - Can agent edits to issues always be matched to a workbench and run through
