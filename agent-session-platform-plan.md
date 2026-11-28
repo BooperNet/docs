@@ -14,17 +14,22 @@ anything that matters.
 
 ## Concepts
 
-- **Workbench**: one isolated container where an agent works. It has a set of
-  repositories, a network policy, and a set of credentials. A workbench runs
-  either interactive sessions or non-interactive runs.
-- **Control plane** (name TBD): the one trusted service that creates and
-  manages workbenches. It holds the credentials, enforces network policy,
-  handles agent requests, shows pull requests and deployments for approval,
-  and schedules work from plans.
+- **Workbench**: an isolated environment where an agent works: its own
+  networks, egress gateway, volumes, repositories with per-repo permissions,
+  network allowlist, and credentials. A workbench is **headless** (runs
+  `claude -p`, one fresh container per run) or **interactive** (a Remote
+  Control session), and it is either **linked to a plan** or **standalone**.
+- **Control plane** ("Workbench" in the UI for now): the one trusted service
+  that creates and manages workbenches. It holds the credentials, enforces
+  network policy, handles agent requests, shows pull requests and deployments
+  for approval, and schedules work from plans.
 - **Egress gateway**: the workbench's only way out to the network. It enforces
   the allowlist and adds credentials to outgoing requests.
-- **Plan**: a set of GitHub issues with dependencies, priorities, acceptance
-  criteria, and a usage estimate.
+- **Plan**: a GitHub parent issue with sub-issues and a GitHub Project, plus a
+  setup (repositories, permissions, credentials, hosts) stored in the control
+  plane.
+- **Access rules**: the network rules and stored credentials that workbenches
+  draw from.
 
 ## Design principles
 
@@ -77,24 +82,48 @@ Cloudflare Tunnel ──> Control plane (trusted)
 - The control plane talks to Podman through its API socket. No workbench ever
   sees that socket.
 
-## Session modes
+## Workbenches
 
-| | Interactive | Non-interactive |
+Two independent choices:
+
+| | Linked to a plan | Standalone |
 | --- | --- | --- |
-| Interface | Remote Control (claude.ai/code, Claude app) | Control plane UI (streamed logs) |
-| Runs as | `claude remote-control --spawn worktree` | `claude -p --output-format stream-json` |
-| Claude auth | Full claude.ai login (see below) | Long-lived token from `claude setup-token` |
-| Started by | User | Scheduler or user |
-| Questions and approvals | Answered in the Claude app | Run stops in a `blocked` state; resumed with `claude -p --resume` |
+| **Headless** | The plan's scheduler starts its ready, approved issues here, one fresh container per run. Setup comes from the plan. | You start runs on any open issue in its repositories. Setup is the workbench's own. |
+| **Interactive** | A Remote Control session with the plan's setup, for working on the plan's issues by hand. Never used by the scheduler. | A general Remote Control session with its own setup. |
 
-A non-interactive run that needs human judgement should stop and wait rather
-than guess. Resuming a headless session interactively through Remote Control
+- **Setup.** A linked workbench uses the plan's setup. Editing the plan's
+  setup applies it to every workbench linked to the plan, live for the
+  gateway and on the next run or restart for environment variables. A
+  standalone workbench has its own setup, edited in its settings.
+- **Additions on top of the setup.** Approved agent requests and an issue's
+  own additions (for example one extra host for one run) are layered on top
+  and keep their own expiry. Changing the plan's setup keeps them.
+- **Linking and unlinking.** Linking a standalone workbench to a plan
+  replaces its setup with the plan's, after confirmation. Unlinking keeps the
+  current setup as the workbench's own.
+- **One scheduler target.** A plan has at most one linked headless workbench,
+  which the scheduler uses. It can have any number of linked interactive
+  workbenches.
+- **Starting interactive work on an issue.** An interactive workbench gets
+  the issue's approved text as a file in the workspace. Whether a Remote
+  Control session can start with a prompt already in it is untested.
+
+| | Headless | Interactive |
+| --- | --- | --- |
+| Interface | Control plane UI (streamed logs) | Remote Control (claude.ai/code, Claude app) |
+| Runs as | `claude -p --output-format stream-json` | `claude remote-control --spawn worktree` |
+| Claude auth | Long-lived token from `claude setup-token` | Full claude.ai login (see below) |
+| Started by | Scheduler (linked) or user | User |
+| Questions and approvals | Run stops in a `blocked` state; resumed with `claude -p --resume` | Answered in the Claude app |
+
+A headless run that needs human judgement should stop and wait rather than
+guess. Resuming a headless session interactively through Remote Control
 (`--session-id`/`--continue`) is worth testing; see Open questions.
 
 ### Claude authentication
 
-- **Non-interactive:** the control plane creates a `setup-token` once and
-  provides it to each non-interactive workbench as `CLAUDE_CODE_OAUTH_TOKEN`.
+- **Headless:** the control plane creates a `setup-token` once and
+  provides it to each headless run as `CLAUDE_CODE_OAUTH_TOKEN`.
   The token can only make model requests. Treat it as readable by the agent.
 - **Interactive:** Remote Control rejects that token and requires a full
   claude.ai login. The control plane provides a **login console**: a browser
@@ -109,47 +138,78 @@ than guess. Resuming a headless session interactively through Remote Control
 
 ## Credentials and secret injection
 
-The egress gateway is an HTTPS proxy that, for approved hosts, decrypts the
-request, replaces a placeholder credential with the real one, and re-encrypts
-it.
+Credentials are stored in the control plane's secret store. The value is
+entered once, write-only, and never shown again. Each credential has a name,
+a default environment variable, a delivery mode, the hosts it is for, the
+header it goes in, and a description of what it can do. Workbenches (or a
+plan's setup) attach credentials; each attached credential becomes an
+environment variable in the workbench, and its name can be changed per
+workbench.
 
-- Each workbench trusts the gateway's private CA (`SSL_CERT_FILE`,
+- **Injected** (the default): the variable holds a placeholder, for example
+  `CLOUDFLARE_API_TOKEN=wb-placeholder-cloudflare-api`. The egress gateway
+  decrypts requests to the credential's hosts and swaps the placeholder for
+  the real value in the configured header. A placeholder sent anywhere else
+  is worthless. The credential's hosts join the workbench's allowlist.
+- **Exposed:** the variable holds the real value. Only for clients the gateway
+  can't inject into (database URLs, SSH, request signing, certificate
+  pinning). Treated as readable by the agent and anything it runs, and shown
+  with a warning everywhere it is attached.
+- Variable names can't shadow what the workbench sets itself (`GH_TOKEN`,
+  proxy and CA variables, `CLAUDE_CODE_OAUTH_TOKEN`).
+- Replacing a value doesn't change placeholders, so injected credentials
+  rotate without restarts. Detaching an injected credential makes its
+  placeholder worthless at once.
+- Each workbench trusts its gateway's private CA (`SSL_CERT_FILE`,
   `NODE_EXTRA_CA_CERTS`, `GIT_SSL_CAINFO`).
-- Workbench environment variables hold placeholders, for example
-  `GH_TOKEN=wb-placeholder-github`. The gateway swaps the placeholder for the
-  real value only in the auth header, and only on hosts bound to that secret.
-  A placeholder sent anywhere else is worthless.
-- GitHub uses a **GitHub App**. The gateway mints short-lived installation
-  tokens limited to the workbench's repositories and permissions, and
-  refreshes them. Git over HTTPS and `gh` work unchanged.
 - Anthropic traffic (Remote Control and the model API) passes through without
   decryption.
 - Every injected request is logged with workbench, host, method, and path.
-  Rules can also limit methods or paths per secret (for example, no `DELETE`,
-  no repository-settings endpoints).
+
+### GitHub
+
+GitHub uses a **GitHub App** and `GH_TOKEN=wb-placeholder-github`. Git over
+HTTPS and `gh` work unchanged.
+
+- **Per-repo permissions.** A setup grants each repository its own access to
+  code, pull requests and issues (none, read or write), and actions and
+  checks (none or read). A token's permissions apply to every repo in it, so
+  the gateway mints one short-lived installation token per distinct
+  permission set and picks the token by the repository a request targets.
+- Git and REST requests name the repository in the path. GraphQL requests
+  name it in the body, often only as a node ID; the gateway resolves node IDs
+  through the API and caches them, and uses the most restricted token (or
+  refuses a mutation) when it can't tell.
+- The App's own permissions are the ceiling. It has no Workflows,
+  Administration, Secrets or Environments permission.
+- Whatever the token allows, the gateway refuses merges (REST and GraphQL),
+  repository settings, secrets, workflow runs, deployments, `DELETE`s, and
+  pushes to `main` or `master`. Repository rules on `main` remain the
+  primary control.
 
 Limits, which need a fallback:
 
 - Injection stops theft of the raw secret, not misuse. The agent can still do
-  anything the credential allows on the approved host, so scopes must stay
-  narrow.
-- It only works for credentials sent in HTTP headers. SSH, database
-  protocols, request signing (for example AWS SigV4), and clients that pin
-  certificates need either a gateway-side implementation or a secret file in
-  the workbench, which is then treated as exposed.
-- Secret files are written by the control plane directly into the workbench
-  (for example a tmpfs file), never returned through an MCP tool. Tool results
-  end up in the session transcript, which Remote Control stores at Anthropic.
+  anything the credential allows on its hosts, so scopes must stay narrow.
+- Exposed credentials can end up in logs and transcripts. Remote Control
+  stores interactive transcripts at Anthropic.
 
-Initial implementation: mitmproxy with an addon for allowlist and injection,
-configured by the control plane. Replace it with a purpose-built proxy if
-needed.
+Implementation: mitmproxy with an addon for allowlist and injection, one
+gateway per workbench, configured by the control plane (see the `workbench`
+repo). Replace it with a purpose-built proxy if needed.
 
 ## Network policy
 
-- Default deny. Each workbench has an allowlist of domains. A base set is
-  shared (Anthropic endpoints, GitHub, the package registries the workbench
-  uses), plus per-workbench additions.
+- Default deny. Network rules are managed centrally in two tiers:
+  - **Base**: allowed for every workbench (Anthropic endpoints, GitHub,
+    package registries). Kept to what Claude Code, git and package installs
+    need.
+  - **Library**: hosts a workbench (or a plan's setup) can switch on.
+    Approved requests and hosts added on a workbench land here.
+- Renaming or deleting a rule applies to every workbench using it. Moving a
+  base rule to the library can keep it switched on for existing workbenches.
+- A workbench's allowlist is the base, the library hosts it switched on, the
+  hosts of its injected credentials, and request approvals with their expiry.
 - Enforcement is at the network layer: the internal network has no route out,
   so ignoring the proxy settings doesn't help. Test for leaks through direct
   IP, DNS, and non-HTTP protocols.
@@ -168,22 +228,63 @@ token per workbench. Tools:
 - `report_status(state, summary)`
 
 Requests appear in the control plane, with push notifications to the user, and
-are approved, denied, or approved with changes (for example a narrower scope or
-an expiry). The approval screen shows the exact domain, secret, and scope. The
-agent's `reason` is shown as untrusted text, because code in a repository can
-influence what the agent writes. Interactive sessions wait for the answer.
-Non-interactive runs stop in the `blocked` state and are resumed after the
-decision.
+are approved, denied, or approved with changes. Approvals can only narrow what
+was asked (a host within the requested pattern, read instead of write) and
+always carry an expiry (this run, a time, or never). The approval screen shows
+the exact domain, credential and scope, and for a credential the environment
+variable it will create. Wildcards, credentials and repository access have no
+one-tap approval. The agent's `reason` is shown as untrusted text, because code
+in a repository can influence what the agent writes. Interactive sessions wait
+for the answer. Headless runs stop in the `blocked` state and are resumed
+after the decision.
 
 ## Plans and scheduling
 
-- Plans are GitHub issues. Sub-issues and "blocked by" links express
-  dependencies, and a GitHub Project holds priority and status. GitHub is the
-  source of truth; the control plane reads and updates it.
-- Each issue has acceptance criteria and a usage estimate. The scheduler only
-  starts an issue whose dependencies are closed.
+### GitHub is the source of truth for the work
+
+| On GitHub | In the control plane |
+| --- | --- |
+| Plan: a parent issue whose Markdown body describes it, and its sub-issues | The plan's setup (repositories and permissions, credentials, hosts) and its linked workbenches |
+| Issue: title and Markdown body, as is | The last **approved version** of each issue |
+| Dependencies: "blocked by" links | Runs, sessions, actual usage, estimate history |
+| Priority, estimate, status and order: fields on a GitHub Project | Audit log |
+
+- Nothing is parsed out of issue bodies. Acceptance criteria, context and
+  notes are whatever the description says.
+- Setup is never read from issues, because agents can edit issues.
+- The control plane writes to GitHub with the user's OAuth identity, so plans
+  and issues it creates are authored by the user.
+
+### Agents edit; the user approves
+
+- Agents can create, edit and comment on issues with the App token. They get
+  no Projects permission, so priority, status and order stay the user's.
+- The control plane keeps a snapshot of each issue as last approved by the
+  user: title, body, dependencies and estimate. Edits by anyone else make the
+  issue **changed since approval**; the UI shows a word-level diff of the title
+  and the body's Markdown source, plus dependencies and estimate, with who made
+  the change. GitHub attributes every agent edit to the App, so the control
+  plane matches edits to the workbench and run through the gateway's request
+  log.
+- The user approves the change, reverts the issue on GitHub to the approved
+  version, or edits it further. The user's own edits through the control plane
+  are approved as they are saved.
+- **Runs use the approved version** as their prompt, never the current text.
+  The scheduler doesn't start an issue that is unapproved or changed since
+  approval.
+- Issues created by agents, or by anyone on GitHub, outside a plan go to an
+  **Unplanned** list. The user adds them to a plan (which approves them) or
+  closes them as not planned.
+- A dependency counts as done when its PR merged with "Closes #n" or the user
+  closed it. An agent closing an issue is flagged, not trusted.
+
+### Scheduling
+
+- The queue is ordered by priority, then position in the Project. The
+  scheduler starts the first issue that is ready (dependencies done),
+  approved and unchanged since approval, in the plan's headless workbench.
 - **Quota applies only to scheduled work.** Before starting a run, the
-  scheduler checks the current usage reading and the plan's estimate, keeps a
+  scheduler checks the current usage reading and the issue's estimate, keeps a
   reserve for interactive work, and defers if the remainder isn't enough.
 - After each run it records the actual usage reported by
   `claude -p --output-format json` against the estimate, so later estimates
@@ -195,6 +296,8 @@ decision.
 
 - Workbenches push branches and open PRs as the GitHub App. They can't merge,
   change repository settings, or touch workflows.
+- The user can send a PR back to its agent with a comment; the run's session
+  resumes with it.
 - The control plane lists open PRs across managed repositories with checks and
   diffs. The user approves through GitHub OAuth as themselves, so approvals
   come from the user's identity, never the bot's.
@@ -204,6 +307,28 @@ decision.
   GitHub's signature instead) or by polling.
 - Repository rules on `main`: require a PR, the user's approval, and passing
   checks, with no bypass.
+
+## Control plane UI
+
+Phone first, with a sidebar layout on desktop. A clickable mockup on mock data
+lives in `workbench/control/` (React, Vite); its `src/shared/types.ts` is the
+API contract for the Phase 3 server.
+
+- **Inbox**: everything waiting on the user: agent requests, blocked runs,
+  issues changed since approval, unplanned issues, deployments, and PRs.
+- **Workbenches**: list, create (mode, plan link, setup), and each
+  workbench's overview, runs and settings (network and credential checklists,
+  gateway mode, resources, destroy).
+- **Plans**: queue, new plan and plan settings (setup), issue detail with the
+  approval diff and run actions, the Unplanned list, and the usage panel.
+- **Access**: network rules (base and library) and stored credentials, with
+  their usage across workbenches.
+- **Activity**: the audit log and egress across workbenches.
+- **Login console** for interactive workbenches.
+
+Agent-written text (request reasons, blocked-run questions, issue bodies they
+edited) is always shown marked as untrusted. Markdown is rendered without
+passing any HTML through, and link targets are shown.
 
 ## Trust zones and accepted risks
 
@@ -220,8 +345,9 @@ Accepted for now:
 - Claude auth inside a workbench is readable by its agent.
 - Repositories with CI that uses secrets on PRs (for example `infra`) stay out
   of scope until PR workflows are shown to be safe from agent-written changes.
-- The host is a Mac with a 2 GB Podman machine. More than one or two
-  workbenches needs more RAM or the planned Linux host.
+- The host is a Mac with a 6 GiB Podman machine. A headless run is capped at
+  1 GiB and an interactive workbench at 1.5 GiB; more than a few at once
+  needs more RAM or the planned Linux host.
 
 ## Delivery plan
 
@@ -231,15 +357,23 @@ One hardened container running `claude remote-control --spawn worktree` under
 tmux, used from a phone. Confirmed that Remote Control can replace a custom
 session UI. Implemented in the `workbench` repo.
 
-### Phase 1: Workbench template and non-interactive runs
+### Phase 1: Workbench template and headless runs (built, exit pending)
+
+Built in `workbench` PR #1 (`bin/wb`, `image/`). The exit test needs the
+`setup-token` and GitHub credentials.
 
 - A workbench image and compose template that take repos, an allowlist, and
   credentials as parameters.
-- Non-interactive runs with `claude -p` and a `setup-token`, started by hand
+- Headless runs with `claude -p` and a `setup-token`, started by hand
   from an issue, with logs captured.
 - **Exit:** a run started from an issue produces a PR from a fresh workbench.
 
-### Phase 2: Egress gateway and secret injection
+### Phase 2: Egress gateway and secret injection (built, exit pending)
+
+Built in `workbench` PR #1 (`gateway/`). There is one gateway per workbench,
+on the workbench's internal network and its own egress network. Leak tests
+pass. Injection, repo scoping and deny rules have been checked with a fake
+token. The exit test needs the GitHub App.
 
 - Internal network per workbench, default-deny gateway, allowlist reload.
 - TLS interception for bound hosts, placeholder replacement, request logging.
@@ -251,10 +385,14 @@ session UI. Implemented in the `workbench` repo.
 
 ### Phase 3: Control plane MVP
 
+UI mockup done (`workbench` PR #2).
+
 - Service with Access application, Tunnel route, and in-service Access JWT
   verification (`new-tunnel-service` skill).
-- Create, start, stop, and destroy workbenches; choose repos, allowlist, and
-  secrets.
+- Create, start, stop, and destroy standalone headless workbenches; per-repo
+  permissions, network rules, and stored credentials as environment
+  variables. The gateway gains multiple named credentials and one token per
+  permission set.
 - PR list and approval through the user's GitHub OAuth; audit log.
 - **Exit:** a workbench can be created from the phone and its PR approved
   there.
@@ -262,20 +400,22 @@ session UI. Implemented in the `workbench` repo.
 ### Phase 4: Agent requests
 
 - Request MCP server, approval UI, push notifications, live allowlist and
-  secret updates, blocked and resumed non-interactive runs.
+  secret updates, blocked and resumed headless runs.
 - **Exit:** an agent missing a domain requests it, the user approves on the
   phone, and the run continues.
 
 ### Phase 5: Plans and scheduling
 
-- Read plans from GitHub issues and projects; dependency-ready queue; usage
-  estimates and checks; recorded actual usage.
+- Plans as parent issues, sub-issues and Projects; new plan and plan setup;
+  linked workbenches; approved versions with change review; Unplanned list;
+  dependency-ready queue; usage estimates and checks; recorded actual usage.
 - **Exit:** a plan with dependent issues runs unattended within its estimate
   and stops when the quota check fails.
 
 ### Phase 6: Interactive workbenches and deployments
 
-- Login console; Remote Control workbenches created from the control plane.
+- Login console; interactive workbenches, standalone or linked to a plan,
+  created from the control plane.
 - Deployment approvals through GitHub environments.
 - **Exit:** an interactive workbench can be created and logged in to entirely
   from the phone.
@@ -296,9 +436,29 @@ session UI. Implemented in the `workbench` repo.
 - Which domains do Remote Control and Claude Code actually need? Measure with
   the gateway in log-only mode before enforcing.
 - Does mitmproxy handle git, `gh`, npm, and pip with injected credentials
-  without breaking? Which tools need extra CA configuration?
+  without breaking? Which tools need extra CA configuration? *So far:* `gh`
+  and git (Basic auth via a credential helper) work with a combined CA bundle
+  (`SSL_CERT_FILE`, `GIT_SSL_CAINFO`), and Claude Code works with
+  `NODE_EXTRA_CA_CERTS`. npm and pip are passed through, not decrypted, so
+  they need no CA. All of this is still untested with a real token.
+- `contents: write` also allows merging through the API, so the gateway
+  blocks merge endpoints and GraphQL mutations, and pushes to `main` (seen in
+  `git-receive-pack`). Bodies over 20 MB can't be inspected, so those rules
+  fail closed. Repository rules on `main` remain the primary control.
+- Podman machine virtiofs serves stale file contents to long-running
+  processes, so policy updates are pushed into the gateway with exec rather
+  than through a bind-mounted file. The control plane should do the same.
+- Do GitHub's sub-issue and dependency APIs cover creating and editing plans
+  with the App and with user OAuth? Does the Projects API support setting the
+  order of items?
+- How reliably can GraphQL requests be attributed to a repository (node ID
+  resolution), so the right per-repo token is used?
+- Can a Remote Control session be started with a prompt, so an interactive
+  workbench opens on an issue?
+- Can agent edits to issues always be matched to a workbench and run through
+  the gateway log, given GitHub attributes them all to the App?
 - How should the control plane get secrets from Proton Pass, given that
   `pass-cli` needs an interactive login?
 - Can PR workflows in `infra` be changed so that agent-written PRs never get
   secrets (for example, plan only on approved runs)?
-- Name for the control plane.
+- Name for the control plane ("Workbench" in the UI for now).
