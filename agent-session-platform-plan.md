@@ -231,7 +231,10 @@ One hardened container running `claude remote-control --spawn worktree` under
 tmux, used from a phone. Confirmed that Remote Control can replace a custom
 session UI. Implemented in the `workbench` repo.
 
-### Phase 1: Workbench template and non-interactive runs
+### Phase 1: Workbench template and non-interactive runs (built, exit pending)
+
+Built in `workbench` PR #1 (`bin/wb`, `image/`). The exit test needs the
+`setup-token` and GitHub credentials.
 
 - A workbench image and compose template that take repos, an allowlist, and
   credentials as parameters.
@@ -239,7 +242,12 @@ session UI. Implemented in the `workbench` repo.
   from an issue, with logs captured.
 - **Exit:** a run started from an issue produces a PR from a fresh workbench.
 
-### Phase 2: Egress gateway and secret injection
+### Phase 2: Egress gateway and secret injection (built, exit pending)
+
+Built in `workbench` PR #1 (`gateway/`). There is one gateway per workbench,
+on the workbench's internal network and its own egress network. Leak tests
+pass. Injection, repo scoping and deny rules have been checked with a fake
+token. The exit test needs the GitHub App.
 
 - Internal network per workbench, default-deny gateway, allowlist reload.
 - TLS interception for bound hosts, placeholder replacement, request logging.
@@ -296,7 +304,18 @@ session UI. Implemented in the `workbench` repo.
 - Which domains do Remote Control and Claude Code actually need? Measure with
   the gateway in log-only mode before enforcing.
 - Does mitmproxy handle git, `gh`, npm, and pip with injected credentials
-  without breaking? Which tools need extra CA configuration?
+  without breaking? Which tools need extra CA configuration? *So far:* `gh`
+  and git (Basic auth via a credential helper) work with a combined CA bundle
+  (`SSL_CERT_FILE`, `GIT_SSL_CAINFO`), and Claude Code works with
+  `NODE_EXTRA_CA_CERTS`. npm and pip are passed through, not decrypted, so
+  they need no CA. All of this is still untested with a real token.
+- `contents: write` also allows merging through the API, so the gateway
+  blocks merge endpoints and GraphQL mutations, and pushes to `main` (seen in
+  `git-receive-pack`). Bodies over 20 MB can't be inspected, so those rules
+  fail closed. Repository rules on `main` remain the primary control.
+- Podman machine virtiofs serves stale file contents to long-running
+  processes, so policy updates are pushed into the gateway with exec rather
+  than through a bind-mounted file. The control plane should do the same.
 - How should the control plane get secrets from Proton Pass, given that
   `pass-cli` needs an interactive login?
 - Can PR workflows in `infra` be changed so that agent-written PRs never get
