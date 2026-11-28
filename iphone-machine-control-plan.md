@@ -53,17 +53,57 @@ session to the paired agent.
   message format; JSON is sufficient for the initial release.
 - **Deployment:** Keep the service in its own repo and container. Join it to
   the existing `boopernet-tunnel` network and add a dedicated Tunnel route in
-  `infra`. Do not add host input-control capabilities to the service
-  container.
+  `infra`. The container never injects input itself and gets no host
+  input-control capabilities. It only relays validated messages. The Mac
+  agent, a native app in the user's login session, receives those messages
+  over its outbound WebSocket and posts the keyboard and mouse events
+  locally with CoreGraphics. That's how events reach the Mac without giving
+  the container any access to it.
+
+## Phase 0 decisions (2026-11-28)
+
+- **Platform:** macOS 27 on Apple Silicon. Input only: no screen viewing and
+  no login-window control.
+- **Browser hostname:** `control.boopernet.dev` with its own Access
+  application (GitHub IdP, email allowlist, 12h session). The service also
+  verifies the `Cf-Access-Jwt-Assertion` JWT against the team domain
+  `boopernet-auth.cloudflareaccess.com` and the application's AUD tag, plus
+  an email allowlist, as defense in depth.
+- **Agent link: loopback, not a second hostname.** The agent and Podman run
+  on the same Mac. The container publishes only its agent endpoint, on
+  `127.0.0.1:8765`, and the agent connects out to it. This replaces the
+  separate agent hostname and Access service-token policy described below,
+  and keeps the local leg independent of the internet. Revisit it if the
+  agent and service ever run on different machines.
+- **Agent pairing and credential:** the agent generates a random 256-bit
+  token and stores it only in the login Keychain. The service receives only
+  its SHA-256, as a Podman secret. Re-pairing rotates it. The agent endpoint
+  also rejects any request carrying an `Origin` header, so browser pages on
+  the Mac can't reach it.
+- **Signing:** there's no Xcode on this Mac. The agent is built with SwiftPM,
+  bundled by script, and signed with a self-signed *BooperNet Local*
+  code-signing identity. The designated requirement (bundle ID +
+  certificate) stays the same across rebuilds, so the Accessibility grant
+  persists.
+- **Permission:** Accessibility (`CGPreflightPostEventAccess` /
+  `CGRequestPostEventAccess`) only. Optional launch at login via
+  `SMAppService`.
+- **Protocol:** versioned by WebSocket subprotocol (`phone-remote.v1`),
+  strict JSON schemas on both service and agent, 4 KiB frames, a token-bucket
+  rate limit, and keys pressed and released atomically so only mouse
+  buttons can be held.
+
+Implementation: [BooperNet/phone-remote](https://github.com/BooperNet/phone-remote).
 
 ## Security and privacy requirements
 
 - Create a dedicated browser hostname and Cloudflare Access application,
   restricted to the intended user. A Tunnel route alone does not provide
   Access protection.
-- Use a separate hostname or otherwise clearly separate Access policy for
-  the Mac agent's service-authenticated WebSocket. Store its credential only
-  in Keychain; never ship it to the browser.
+- Use a separate, non-browser channel for the Mac agent. It is now a
+  loopback-only endpoint (see Phase 0 decisions) instead of a separate
+  Access-protected hostname. Store its credential only in Keychain; never
+  ship it to the browser.
 - Validate the browser identity and agent identity in the service. Require
   an authenticated browser session for every control session; agent
   authentication alone must never authorize input.
