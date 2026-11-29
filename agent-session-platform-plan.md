@@ -231,6 +231,8 @@ given agents a network path to the service holding the Podman socket. Tools:
 - `request_egress(domain, reason)`
 - `request_secret(name, scope, reason)`
 - `request_repo(repo, permission, reason)`
+- `list_credentials()`: every stored credential (name, description, scope,
+  hosts, delivery; never the value), and which are attached here and as what
 - `check_requests()`: this run's requests and the user's decisions
 - `report_status(state, summary)`
 
@@ -244,6 +246,10 @@ one-tap approval. The agent's `reason` is shown as untrusted text, because code
 in a repository can influence what the agent writes. Interactive sessions wait
 for the answer. Headless runs stop in the `blocked` state and are resumed
 once all their requests are decided.
+
+Agents can see which credentials exist so they request the right one by name
+instead of guessing. The trade-off is that a compromised agent can also see
+which services the user has credentials for. Using one still needs approval.
 
 Approved access is kept separately from the setup, each with its own expiry.
 The gateway enforces time limits itself, even if the control plane is down.
