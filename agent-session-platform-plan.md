@@ -231,9 +231,13 @@ given agents a network path to the service holding the Podman socket. Tools:
 - `request_egress(domain, reason)`
 - `request_secret(name, scope, reason)`
 - `request_repo(repo, permission, reason)`
+- `request_variable(name, suggested_value?, reason)`: a non-secret setting
+- `ask_user(question, options, context?)`: a decision, with 2 to 6 ready-made
+  answers
 - `list_credentials()`: every stored credential (name, description, scope,
   hosts, delivery; never the value), and which are attached here and as what
-- `check_requests()`: this run's requests and the user's decisions
+- `check_requests()`: this run's requests and questions, with the user's
+  decisions and answers
 - `report_status(state, summary)`
 
 Requests appear in the control plane, with push notifications to the user, and
@@ -250,6 +254,15 @@ once all their requests are decided.
 Agents can see which credentials exist so they request the right one by name
 instead of guessing. The trade-off is that a compromised agent can also see
 which services the user has credentials for. Using one still needs approval.
+
+A setup can also have plain variables: non-secret `NAME=value` pairs that the
+agent can read. When an agent asks for one, the user always gives the value.
+Names that affect how programs start, load code or find servers are refused,
+because an approval can outlive the run that asked.
+
+For a question, the user picks one of the agent's answers or writes their own.
+The question and its options are untrusted text, and an answer never gives
+access to anything.
 
 Approved access is kept separately from the setup, each with its own expiry.
 The gateway enforces time limits itself, even if the control plane is down.
