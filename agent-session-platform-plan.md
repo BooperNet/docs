@@ -310,8 +310,14 @@ the workbench name and the kind of event.
 - Issues created by agents, or by anyone on GitHub, outside a plan go to an
   **Unplanned** list. The user adds them to a plan (which approves them) or
   closes them as not planned.
-- A dependency counts as done when its PR merged with "Closes #n" or the user
-  closed it. An agent closing an issue is flagged, not trusted.
+- A dependency counts as done only when the user closed it as completed or
+  merged its PR with "Closes #n". Closed by an agent, or as not planned,
+  doesn't count. Project status isn't used, because GitHub sets it to Done for
+  any closed issue. Dependent issues wait for the user's merge: there are no
+  stacked branches or automatic merges.
+- Approving, editing and reverting are refused if the issue changed after the
+  user opened it. Text that isn't approved yet is shown as source, with
+  invisible characters written out.
 
 ### Scheduling
 
@@ -324,8 +330,16 @@ the workbench name and the kind of event.
 - After each run it records the actual usage reported by
   `claude -p --output-format json` against the estimate, so later estimates
   improve.
-- If no reliable usage reading is available, it uses a conservative
-  configured budget and shows that the number is an estimate.
+- Readings come from Claude Code's `rate_limit_event`. If the last one is more
+  than 10 minutes old when an issue is ready, a tiny, locked-down Claude run
+  gets a new one. **Without a usable reading, nothing scheduled starts**; there
+  is no fallback budget. Reserves default to 30% of the 5-hour window and 20%
+  of the weekly one. The number of tokens per percent is a cautious setting,
+  because Claude doesn't report it.
+- One scheduled run at a time, across all plans. Each attempt is saved before
+  its run starts, and only the user can run an issue again. New plans start
+  paused. A plan pauses when a finished run went over its estimate, or a run
+  couldn't be started.
 
 ## Pull requests and deployments
 
@@ -452,13 +466,22 @@ tried on a phone yet. Interactive workbenches get the request tools in Phase 6.
 - **Exit:** an agent missing a domain requests it, the user approves on the
   phone, and the run continues.
 
-### Phase 5: Plans and scheduling
+### Phase 5: Plans and scheduling (built, phone test pending)
+
+Built in the `workbench` repo (branch `phase-5-plans`). Tested on 2026-11-29 in
+`hello` with real agents, GitHub and a Project: a run used the approved text
+after the issue was changed on GitHub; the scheduler ran an issue, which opened
+a PR, while the issue that depends on it waited; nothing ran again after a
+restart; and a ready issue didn't start without enough quota. Unblocking by
+closing an issue as completed was tested without agents. Still to do: a
+scheduled run after a merge, and trying the UI on a phone.
 
 - Plans as parent issues, sub-issues and Projects; new plan and plan setup;
   linked workbenches; approved versions with change review; Unplanned list;
   dependency-ready queue; usage estimates and checks; recorded actual usage.
-- **Exit:** a plan with dependent issues runs unattended within its estimate
-  and stops when the quota check fails.
+- **Exit:** a plan with dependent issues runs unattended, except for the
+  user's reviews and merges. It stays within its estimates, and nothing
+  scheduled starts when the usage check fails or there is no usable reading.
 
 ### Phase 6: Interactive workbenches and deployments
 
@@ -480,7 +503,9 @@ tried on a phone yet. Interactive workbenches get the request tools in Phase 6.
   workbench acceptable?
 - Can a headless `claude -p` session be resumed under Remote Control?
 - What supported usage signal exists for the 5-hour and weekly windows, and
-  how fresh is it?
+  how fresh is it? *So far:* none is documented. `rate_limit_event` has both
+  windows' usage in every run checked, also with Haiku. It only arrives during
+  runs.
 - Which domains do Remote Control and Claude Code actually need? Measure with
   the gateway in log-only mode before enforcing.
 - Does mitmproxy handle git, `gh`, npm, and pip with injected credentials
@@ -499,7 +524,9 @@ tried on a phone yet. Interactive workbenches get the request tools in Phase 6.
   `wb`).
 - Do GitHub's sub-issue and dependency APIs cover creating and editing plans
   with the App and with user OAuth? Does the Projects API support setting the
-  order of items?
+  order of items? *Answered:* yes to both, tested live. GitHub refuses
+  dependency loops. The App needs the organization's Projects permission, and
+  tokens with an agent's permissions can't read or change Projects.
 - How reliably can GraphQL requests be attributed to a repository (node ID
   resolution), so the right per-repo token is used? *So far:* the gateway uses owner/name variables,
   `repository(...)` literals and node IDs (resolved through the API with each
@@ -509,7 +536,8 @@ tried on a phone yet. Interactive workbenches get the request tools in Phase 6.
 - Can a Remote Control session be started with a prompt, so an interactive
   workbench opens on an issue?
 - Can agent edits to issues always be matched to a workbench and run through
-  the gateway log, given GitHub attributes them all to the App?
+  the gateway log, given GitHub attributes them all to the App? *So far:* no.
+  It's a best guess, used only when exactly one workbench fits.
 - How should the control plane get secrets from Proton Pass, given that
   `pass-cli` needs an interactive login?
 - Can PR workflows in `infra` be changed so that agent-written PRs never get
