@@ -46,7 +46,8 @@ anything that matters.
    networks, tokens, and allowlists for each workbench. Nothing is shared
    between workbenches by default.
 5. **The control plane is the crown jewel.** It is the only component with
-   privileged access. Workbenches can reach only its narrow request API.
+   privileged access. Workbenches have no network path to it; their requests
+   reach it through files their gateway writes.
 6. **Everything is auditable.** Every request, approval, injected credential
    use, and state change is recorded.
 
@@ -61,22 +62,23 @@ Cloudflare Tunnel ──> Control plane (trusted)
                         - workbench lifecycle (Podman API)
                         - secret store, GitHub App key
                         - plans, scheduler, approvals, audit log
-                        - request API / MCP server for agents
+                        - agent requests: decisions, resuming runs
                         - login console (interactive Claude login)
                         |
         ┌───────────────┼────────────────┐
         v               v                v
    Workbench A      Workbench B      Workbench C      (internal networks only)
         |               |                |
-        └──── Egress gateway (per-workbench allowlist + credential injection)
+        └──── Egress gateway (one per workbench: allowlist, credential
+                        |     injection, request API / MCP server)
                         |
                         v
      Anthropic, GitHub, package registries, approved hosts
 ```
 
 - Each workbench is on its own internal Podman network with no route out
-  except through the egress gateway, plus a narrow path to the control plane's
-  request API.
+  except through the egress gateway. The gateway also serves the request API,
+  so a workbench has no network path to the control plane.
 - Workbenches are never on `boopernet-tunnel`. Only the control plane UI has a
   Tunnel route, and that route has its own Access application.
 - The control plane talks to Podman through its API socket. No workbench ever
@@ -219,12 +221,17 @@ repo). Replace it with a purpose-built proxy if needed.
 
 ## Agent requests
 
-The control plane serves an MCP server to each workbench, authenticated with a
-token per workbench. Tools:
+Each workbench's gateway serves an MCP server at `http://workbench.internal/mcp`
+and answers it itself. It needs no token: each workbench has its own gateway,
+so the gateway identifies the workbench. The gateway writes requests to its log
+directory, where the control plane reads them. Decisions come back with the
+policy. This replaced an MCP server on the control plane, which would have
+given agents a network path to the service holding the Podman socket. Tools:
 
 - `request_egress(domain, reason)`
 - `request_secret(name, scope, reason)`
 - `request_repo(repo, permission, reason)`
+- `check_requests()`: this run's requests and the user's decisions
 - `report_status(state, summary)`
 
 Requests appear in the control plane, with push notifications to the user, and
@@ -236,7 +243,16 @@ variable it will create. Wildcards, credentials and repository access have no
 one-tap approval. The agent's `reason` is shown as untrusted text, because code
 in a repository can influence what the agent writes. Interactive sessions wait
 for the answer. Headless runs stop in the `blocked` state and are resumed
-after the decision.
+once all their requests are decided.
+
+Approved access is kept separately from the setup, each with its own expiry.
+The gateway enforces time limits itself, even if the control plane is down.
+Access for one run applies only while that run is the workbench's current one.
+Connections that are already open aren't cut when access ends.
+
+Push notifications use ntfy, off by default, with a random topic shown only in
+the control plane. The ntfy server can read the messages, so they contain only
+the workbench name and the kind of event.
 
 ## Plans and scheduling
 
@@ -334,8 +350,8 @@ passing any HTML through, and link targets are shown.
 
 | Zone | Holds | Reachable from |
 | --- | --- | --- |
-| Control plane | Podman socket, GitHub App key, secret store, user's GitHub OAuth session, audit log | User through Access; workbenches only to the request API |
-| Egress gateway | Real credentials at injection time, CA key | Workbenches (proxy port only) |
+| Control plane | Podman socket, GitHub App key, secret store, user's GitHub OAuth session, audit log | User through Access; workbenches have no path to it |
+| Egress gateway | Real credentials at injection time, CA key | Workbenches (proxy port only, including the request API) |
 | Workbench | Code, placeholders, Claude auth, any approved secret files | Nothing inbound |
 
 Accepted for now:
@@ -404,7 +420,13 @@ infra apply, AUD secret).
 - **Exit:** a workbench can be created from the phone and its PR approved
   there.
 
-### Phase 4: Agent requests
+### Phase 4: Agent requests (built, exit test on the phone pending)
+
+Built in the `workbench` repo (branch `phase-4-agent-requests`). Tested locally
+on 2026-11-29 with a real agent: it was denied a host, requested it and stopped
+as blocked. After approval through the HTTP API the run resumed by itself and
+finished, and its access was removed. The UI and notifications haven't been
+tried on a phone yet. Interactive workbenches get the request tools in Phase 6.
 
 - Request MCP server, approval UI, push notifications, live allowlist and
   secret updates, blocked and resumed headless runs.
