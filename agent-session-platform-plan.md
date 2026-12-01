@@ -129,12 +129,11 @@ guess. Resuming a headless session interactively through Remote Control
 
 ### Claude authentication
 
-- **Headless:** the control plane creates a `setup-token` once and
-  provides it to each headless run as `CLAUDE_CODE_OAUTH_TOKEN`.
-  The token can only make model requests. Treat it as readable by the agent.
-  *In an open PR ([workbench#28](https://github.com/BooperNet/workbench/pull/28)):*
-  runs get a placeholder, and the gateway adds the token. To do that, it
-  decrypts headless runs' traffic to `api.anthropic.com`.
+- **Headless:** the user creates a `setup-token` once and stores it with
+  `wb secret claude`. It can only make model requests. Runs get a placeholder in
+  `CLAUDE_CODE_OAUTH_TOKEN`, and the gateway adds the real token
+  ([workbench#28](https://github.com/BooperNet/workbench/pull/28)). To do that, it decrypts headless runs' traffic to
+  `api.anthropic.com`, but doesn't log or store its content.
 - **Interactive:** Remote Control rejects that token and requires a full
   claude.ai login. The control plane provides a **login console**: a browser
   terminal (for example xterm.js over a WebSocket) attached through the
@@ -172,8 +171,9 @@ workbench.
   placeholder worthless at once.
 - Each workbench trusts its gateway's private CA (`SSL_CERT_FILE`,
   `NODE_EXTRA_CA_CERTS`, `GIT_SSL_CAINFO`).
-- Anthropic traffic (Remote Control and the model API) passes through without
-  decryption.
+- Interactive workbenches' Anthropic traffic (Remote Control and the model API)
+  passes through without decryption, unless a credential is attached for that
+  host. Headless runs' model traffic is decrypted to add the Claude token.
 - Every injected request is logged with workbench, host, method, and path.
 
 ### GitHub
@@ -192,16 +192,17 @@ HTTPS and `gh` work unchanged.
   refuses a mutation) when it can't tell.
 - The App's own permissions are the ceiling. It has no Workflows,
   Administration, Secrets or Environments permission.
-- The gateway's deny rules cover the usual merge requests, repository settings,
-  secrets, workflow runs, deployments, `DELETE`s, and `git push` to `main` or
-  `master`. **They miss several other ways to change `main`.**
-  [workbench#26](https://github.com/BooperNet/workbench/pull/26) adds an
-  allowlist that limits pushes to `wb/*`, allows only specific PR and issue
-  writes, and refuses any write it can't fully read. A gateway is only fixed
-  once it has been recreated with the new image.
-- Private repositories on the Free plan can't have rulesets on `main`, so today
-  the gateway is the only technical control there. Rulesets are part of the
-  delivery plan.
+- The gateway has an allowlist for GitHub writes
+  ([workbench#26](https://github.com/BooperNet/workbench/pull/26)): pushes only to `wb/*`, and specific PR and issue changes. It
+  refuses any write it can't fully read. The older deny rules still apply on
+  top, but missed several ways to change `main`.
+- The gateway also blocks GitHub requests that seem to contain a credential.
+  Repeated blocked attempts lock the workbench until the user unlocks it on the
+  Mac ([workbench#27](https://github.com/BooperNet/workbench/pull/27)).
+- All repositories are public. On `main` in every one except `infra`, GitHub
+  requires PRs and blocks force pushes and deletion, also for admins. It doesn't
+  limit who can merge yet, so only the gateway stops agents from merging. The
+  delivery plan adds the rest.
 
 Limits, which need a fallback:
 
@@ -403,19 +404,17 @@ passing any HTML through, and link targets are shown.
 | --- | --- | --- |
 | Control plane | Podman socket, GitHub App key, secret store, user's GitHub OAuth session, audit log | User through Access; workbenches have no path to it |
 | Egress gateway | Real credentials at injection time, CA key | Workbenches (proxy port only, including the request API) |
-| Workbench | Code, placeholders, Claude auth, any approved secret files | Nothing inbound |
+| Workbench | Code, placeholders, claude.ai login (interactive only), any exposed credentials | Nothing inbound |
 
 Accepted for now:
 
 - The Podman socket gives the control plane control of the whole Podman VM,
   including `cloudflared`. The control plane must not run agent-written code.
-- Claude auth inside a workbench is readable by its agent.
-  - **Headless:** accepted only while the repositories it can write to are
-    private. [workbench#28](https://github.com/BooperNet/workbench/pull/28)
-    must be running, and the old token revoked, before any of them goes public
-    (see the [delivery plan](autonomous-delivery-plan.md#public-repositories)).
-  - **Interactive:** accepted, also for public repositories, because the user
-    takes part in those sessions.
+- **Interactive agents can read their claude.ai login.** This is accepted, also
+  for public repositories, because the user takes part in those sessions.
+  Headless agents only get a placeholder.
+- **The gateway can read headless runs' Claude traffic**, because it adds the
+  token.
 - Repositories with CI that uses secrets on PRs (for example `infra`) stay out
   of scope until PR workflows are shown to be safe from agent-written changes.
 - The host is a Mac with a 6 GiB Podman machine. A headless run is capped at
@@ -510,9 +509,10 @@ scheduled run after a merge, and trying the UI on a phone.
 ### Autonomous delivery (started)
 
 This comes before Phase 6. Its steps and exit tests are in the
-[delivery plan](autonomous-delivery-plan.md#build-order). It starts with the
-gateway's write allowlist
-([workbench#26](https://github.com/BooperNet/workbench/pull/26)).
+[delivery plan](autonomous-delivery-plan.md#build-order). These have been running
+since 2026-12-01: the gateway's write allowlist ([workbench#26](https://github.com/BooperNet/workbench/pull/26)), the leak check and
+kill switch ([workbench#27](https://github.com/BooperNet/workbench/pull/27)), Claude token injection ([workbench#28](https://github.com/BooperNet/workbench/pull/28)) and the filter for
+outside content ([workbench#29](https://github.com/BooperNet/workbench/pull/29)). All repositories are public.
 
 ### Phase 6: Interactive workbenches
 

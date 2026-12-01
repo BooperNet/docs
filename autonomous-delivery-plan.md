@@ -5,10 +5,10 @@ gates as is safe. It builds on the
 [platform plan](agent-session-platform-plan.md), which describes what runs
 today.
 
-**Status (2026-12-01): planned.** Step 1 of the [build order](#build-order) and
-parts of step 2 are in open PRs. **None of it is running yet.** Until a step is
-done, don't rely on the controls it adds. No repository's visibility has
-changed.
+**Status (2026-12-01):** steps 1 and 2 of the [build order](#build-order) are
+done. All repositories are public, and all except `infra` have a first ruleset
+on `main`. The rest is planned, including auto-merge and the release gate. Until
+a step is done, don't rely on the controls it adds.
 
 ## Goal
 
@@ -28,7 +28,7 @@ stopping.
 | Decision | Why |
 | --- | --- |
 | Auto-merge to an untrusted `main`, not to a branch per plan | Plan branches would need a matching branch in every repository, and a plan for every small task. |
-| Public app repositories (planning assumption) | On the Free plan, GitHub enforces rulesets only on public repositories. The cost is that everything agents post is public. Private repositories on GitHub Team would also get rulesets. |
+| Public repositories, including `docs` (since 2026-12-01) | On the Free plan, GitHub enforces rulesets only on public repositories. The cost is that everything agents post is public. The repositories hold nothing sensitive: the sensitive parts are accounts, stored credentials, Terraform state and the Mac. |
 | Releases are approved as PRs in a `deploy` repository | One PR can cover several repositories, GitHub enforces the approval, and it happens outside the control plane. GitHub environments aren't needed for app releases. |
 | Shared CI workflows in a public `ci` repository | What matters is who can change them, not who can read them. Public repositories can't call workflows in private ones. |
 | No separate dev environment | CI starts each container and checks its health instead. |
@@ -41,7 +41,7 @@ stopping.
 | `ci` (new): shared workflows | Public | No write access | User |
 | `deploy` (new): release manifests and deployment config | Public, with no secrets or private details | No write access | User; **merging a release PR approves the release** |
 | `infra` | Public (as now) | No write access | User, who also approves each Terraform apply |
-| `docs` | Private for now | Not in workbenches with public repositories | User |
+| `docs` | Public | Only workbenches that have been given access | User |
 
 Don't install the agents' GitHub App, which the control plane also uses, on
 `ci`, `deploy` or `infra`. Keeping it off `deploy` means the user's login
@@ -106,6 +106,13 @@ Whether a GitHub App can bypass only the "who can update `main`" ruleset while
 the others still apply is **not yet confirmed**. Test it in `hello` before
 relying on it.
 
+**Running now:** one ruleset on `main` in `hello`, `phone-remote`, `workbench`
+and `docs`. It requires a PR (with no approvals) and blocks deletion and force
+pushes. Nobody can bypass it. In `hello`, GitHub refused a direct push and an API
+write to `main`, even with an admin login. It **doesn't** require checks or limit
+who can merge yet. Until it does, only the gateway stops agents from merging
+PRs.
+
 ### CI
 
 - App repositories call workflows in `ci`, pinned to a full commit SHA.
@@ -125,14 +132,16 @@ relying on it.
 Everything agents post to a public repository is public at once: branches, PRs,
 issues and comments. Making it private again doesn't undo a leak.
 
-### Required before any repository agents can write to goes public
+### Required for public repositories that agents can write to
 
-1. **Headless agents can't read the Claude token.** Today they can, and **this
-   blocks going public.** In [workbench#28](https://github.com/BooperNet/workbench/pull/28),
-   runs get a placeholder and the gateway adds the real token. This worked in
-   live tests, but not yet in a full issue run. Once it's running everywhere,
-   including in the control plane, **replace the token and revoke the old one**,
-   because earlier runs could read it.
+1. **Headless agents can't read the Claude token.** *Running since 2026-12-01*
+   ([workbench#28](https://github.com/BooperNet/workbench/pull/28)), also in the control plane: runs get a placeholder, and the gateway
+   adds the real token. A real run in `hello` opened a PR this way.
+
+   Earlier runs could read the token, but **nothing suggests it leaked**. A text
+   search of every workbench's volumes, and the saved run and gateway logs,
+   found no copies. It couldn't find encoded ones. Replacing the token is
+   optional.
 
    Interactive agents can still read their claude.ai login. **The user accepts
    this risk**, because the user takes part in those sessions. They can still act
@@ -141,26 +150,33 @@ issues and comments. Making it private again doesn't undo a leak.
 2. **The workbench can't leak other private data.** It has no private
    repositories, no *exposed* credentials, and no *injected* credentials that
    can read private data.
-3. **The gateway's write allowlist is running** in every workbench with access
-   to the repository
-   ([workbench#26](https://github.com/BooperNet/workbench/pull/26)). Merging
-   the PR doesn't update running gateways. This must be done in every
-   workbench before `workbench` goes public, because its code and history show
-   the gaps.
-4. **The leak check and kill switch are running**
-   ([workbench#27](https://github.com/BooperNet/workbench/pull/27)) in
-   every workbench with access to the repository (see
-   [below](#leak-check-and-kill-switch)), and the control plane has been updated
-   to match.
+   *Met since 2026-12-01:* all the repositories are public. If a repository with
+   sensitive data is added, don't put it in the same workbench as a public one.
+3. **The gateway's write allowlist is running** in every workbench. *Running in
+   all three since 2026-12-01* ([workbench#26](https://github.com/BooperNet/workbench/pull/26)).
+4. **The leak check and kill switch are running** in every workbench (see
+   [below](#leak-check-and-kill-switch)), and the control plane matches.
+   *Running since 2026-12-01* ([workbench#27](https://github.com/BooperNet/workbench/pull/27)). The kill switch was tested in temporary
+   containers, but not on a real workbench.
 5. **The repository has been checked for secrets**: full Git history (all
    branches and tags) with a dedicated scanner, plus issues, PRs, comments and
-   Actions logs. Rotate any real secret found; deleting it isn't enough. In
-   `workbench`, confirm that the private key header in
-   `gateway/test_agent_api.py` doesn't belong to a real key.
-6. **Outside content is filtered.** Outsiders' comments stay out of prompts, and
-   their issues and fork PRs stay out of the control plane's queues. Today,
-   manual issue runs include comments from anyone.
-7. **The user approves making that repository public.**
+   Actions logs. Rotate any real secret found; deleting it isn't enough.
+
+   *Checked on 2026-12-01:* gitleaks 8.30.1 found nothing in `hello`,
+   `phone-remote`, `workbench` or `docs`, scanned just before they went public.
+   This covered all branches, tags and PR branches, plus issues, PRs, comments
+   and their edit history, reviews, releases and Actions logs. In `infra`, which
+   was already public, the only 3 matches were Access AUD tags in Actions logs.
+   They identify an application and don't give access. The private key header in
+   `workbench`'s tests has no key after it. **Scan any other repository just
+   before it goes public.**
+6. **Outside content is filtered.** *Running since 2026-12-01* ([workbench#29](https://github.com/BooperNet/workbench/pull/29)): only
+   issues and comments by an explicit list of logins are used, and fork PRs
+   aren't shown or handled. GitHub's `author_association` can't be used: our App
+   sees the repository owner as `CONTRIBUTOR`, like anyone who has had a PR
+   merged. Agents can still find outside text themselves.
+7. **The user approves making that repository public.** *Approved for all
+   repositories on 2026-12-01.*
 
 ### Leak check and kill switch
 
@@ -181,6 +197,14 @@ Someone who can influence an agent could lock its workbench on purpose. That
 stops its work, but doesn't expose anything.
 
 ### Once public
+
+*Set on 2026-12-01 for `hello`, `phone-remote`, `workbench` and `docs`, and read
+back from GitHub:* secret scanning and push protection, approval for fork
+workflows from all external contributors, read-only Actions tokens that can't
+approve PRs, and the first ruleset on `main`. Only collaborators can post until
+**2027-06-01, so renew that before then**. The agents' bot can still comment.
+Set this limit again after making a repository public, and read it back: right
+after the switch, GitHub can accept it without keeping it.
 
 - Turn on secret scanning and push protection. These can cover pushes, which the
   leak check can't read, but don't rely on them to catch everything. GitHub's
@@ -267,26 +291,23 @@ create.
 
 ## Build order
 
-Each step needs the ones before it. The user approves changes to running
-gateways, repository visibility and production.
+Each step needs the ones before it. The release gate comes before auto-merge, but
+it didn't need to come before going public. The user approves changes to running
+gateways, production and the visibility of any new repository.
 
-1. **Gateway write allowlist** (started:
-   [workbench#26](https://github.com/BooperNet/workbench/pull/26)). *Done when*
-   it's merged and running in every workbench, and a real run can still open a
+1. **Gateway write allowlist: done on 2026-12-01**
+   ([workbench#26](https://github.com/BooperNet/workbench/pull/26)). It's running in every workbench, and a real run could still open a
    PR. Direct writes to `main` are tested against GitHub in step 4.
-2. **Prepare for public repositories** (started:
-   [workbench#27](https://github.com/BooperNet/workbench/pull/27) and
-   [workbench#28](https://github.com/BooperNet/workbench/pull/28); the
-   secret checks and outside content filtering haven't started). *Done when* all
-   the technical requirements above are met for `hello`, a real headless run
-   there works with only the placeholder, and the old Claude token no longer
-   works.
+2. **Go public: done on 2026-12-01.** Token injection ([workbench#28](https://github.com/BooperNet/workbench/pull/28)), the leak check
+   and kill switch ([workbench#27](https://github.com/BooperNet/workbench/pull/27)), and outside content filtering ([workbench#29](https://github.com/BooperNet/workbench/pull/29)) are
+   running. The final secret scans were clean, all repositories are public, and
+   the first rulesets are on. The kill switch hasn't been tested on a real
+   workbench.
 3. **Release gate:** `deploy`, the release bot, the deployer, and replacements
    for the unsafe update paths. *Done when* `hello` can be released and rolled
    back, and nothing unapproved can be deployed by `update.sh` or a restart.
-   Until `hello` is public, the deployer needs read-only access to it.
-4. **CI and auto-merge in `hello`:** `ci`, the rulesets and the merge bot. The
-   user approves making `hello` public first. *Done when* GitHub refuses each of
+4. **CI and auto-merge in `hello`:** `ci`, the other rulesets and the merge bot.
+   CI can be built before step 3 is done. *Done when* GitHub refuses each of
    these in tests run without the gateway in the way: direct API writes, merges
    with the agents' App, skipped, missing or faked checks, unapproved changes to
    protected files, and merge bot PRs that fail checks. The merge bot must also
@@ -297,8 +318,8 @@ gateways, repository visibility and production.
    of three dependent issues in `hello` finishes without the user, including a
    CI failure and a conflict. A misleading `Closes #n` must not unblock
    anything.
-6. **`phone-remote`, then `workbench`.** For each one, meet the requirements,
-   get approval to make it public, and repeat the tests in steps 3 and 4.
+6. **`phone-remote`, then `workbench`.** Repeat the tests in steps 3 and 4 for
+   each one.
    Expect more held PRs in `workbench`.
 7. **Multi-repo change sets**, once the open question above is answered and two
    repositories need them. Issue and release formats use lists of repositories
