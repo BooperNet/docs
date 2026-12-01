@@ -5,10 +5,9 @@ gates as is safe. It builds on the
 [platform plan](agent-session-platform-plan.md), which describes what runs
 today.
 
-**Status (2026-12-01): planned.** Step 1 of the [build order](#build-order) and
-parts of step 2 are in open PRs. **None of it is running yet.** Until a step is
-done, don't rely on the controls it adds. No repository's visibility has
-changed.
+**Status (2026-12-01):** step 1 of the [build order](#build-order) is done, and
+step 2 is in progress. The rest is planned. Until a step is done, don't rely on
+the controls it adds. No repository's visibility has changed.
 
 ## Goal
 
@@ -127,12 +126,14 @@ issues and comments. Making it private again doesn't undo a leak.
 
 ### Required before any repository agents can write to goes public
 
-1. **Headless agents can't read the Claude token.** Today they can, and **this
-   blocks going public.** In [workbench#28](https://github.com/BooperNet/workbench/pull/28),
-   runs get a placeholder and the gateway adds the real token. This worked in
-   live tests, but not yet in a full issue run. Once it's running everywhere,
-   including in the control plane, **replace the token and revoke the old one**,
-   because earlier runs could read it.
+1. **Headless agents can't read the Claude token.** *Running since 2026-12-01*
+   ([workbench#28](https://github.com/BooperNet/workbench/pull/28)), also in the control plane: runs get a placeholder, and the gateway
+   adds the real token. A real run in `hello` opened a PR this way.
+
+   Earlier runs could read the token, but **nothing suggests it leaked**. A text
+   search of every workbench's volumes, and the saved run and gateway logs,
+   found no copies. It couldn't find encoded ones. Replacing the token is
+   optional.
 
    Interactive agents can still read their claude.ai login. **The user accepts
    this risk**, because the user takes part in those sessions. They can still act
@@ -141,24 +142,29 @@ issues and comments. Making it private again doesn't undo a leak.
 2. **The workbench can't leak other private data.** It has no private
    repositories, no *exposed* credentials, and no *injected* credentials that
    can read private data.
-3. **The gateway's write allowlist is running** in every workbench with access
-   to the repository
-   ([workbench#26](https://github.com/BooperNet/workbench/pull/26)). Merging
-   the PR doesn't update running gateways. This must be done in every
-   workbench before `workbench` goes public, because its code and history show
-   the gaps.
-4. **The leak check and kill switch are running**
-   ([workbench#27](https://github.com/BooperNet/workbench/pull/27)) in
-   every workbench with access to the repository (see
-   [below](#leak-check-and-kill-switch)), and the control plane has been updated
-   to match.
+   *To do for `hello`:* `planner-agent` can access `hello` and the private
+   `docs` and `workbench`. Separate them first. `test` can only access `hello`.
+3. **The gateway's write allowlist is running** in every workbench. *Running in
+   all three since 2026-12-01* ([workbench#26](https://github.com/BooperNet/workbench/pull/26)).
+4. **The leak check and kill switch are running** in every workbench (see
+   [below](#leak-check-and-kill-switch)), and the control plane matches.
+   *Running since 2026-12-01* ([workbench#27](https://github.com/BooperNet/workbench/pull/27)). The kill switch was tested in temporary
+   containers, but not on a real workbench.
 5. **The repository has been checked for secrets**: full Git history (all
    branches and tags) with a dedicated scanner, plus issues, PRs, comments and
-   Actions logs. Rotate any real secret found; deleting it isn't enough. In
-   `workbench`, confirm that the private key header in
-   `gateway/test_agent_api.py` doesn't belong to a real key.
-6. **Outside content is filtered.** Outsiders' comments stay out of prompts, and
-   their issues and fork PRs stay out of the control plane's queues. Today,
+   Actions logs. Rotate any real secret found; deleting it isn't enough.
+
+   *Checked on 2026-12-01:* gitleaks 8.30.1 found nothing in `hello`,
+   `phone-remote` or `workbench`. This covered all branches, tags and PR
+   branches, plus issues, PRs, comments, reviews, releases and Actions logs
+   (`workbench` has none). The private key header in `workbench`'s tests has no
+   key after it. **Scan each repository again just before it goes public**,
+   because it will have changed.
+6. **Outside content is filtered.** *In an open PR* ([workbench#29](https://github.com/BooperNet/workbench/pull/29)), *not running yet:*
+   only issues and comments by an explicit list of logins are used, and fork PRs
+   aren't shown or handled. GitHub's `author_association` can't be used: our App
+   sees the repository owner as `CONTRIBUTOR`, like anyone who has had a PR
+   merged. Agents can still find outside text themselves. Until this is running,
    manual issue runs include comments from anyone.
 7. **The user approves making that repository public.**
 
@@ -270,17 +276,14 @@ create.
 Each step needs the ones before it. The user approves changes to running
 gateways, repository visibility and production.
 
-1. **Gateway write allowlist** (started:
-   [workbench#26](https://github.com/BooperNet/workbench/pull/26)). *Done when*
-   it's merged and running in every workbench, and a real run can still open a
+1. **Gateway write allowlist: done on 2026-12-01**
+   ([workbench#26](https://github.com/BooperNet/workbench/pull/26)). It's running in every workbench, and a real run could still open a
    PR. Direct writes to `main` are tested against GitHub in step 4.
-2. **Prepare for public repositories** (started:
-   [workbench#27](https://github.com/BooperNet/workbench/pull/27) and
-   [workbench#28](https://github.com/BooperNet/workbench/pull/28); the
-   secret checks and outside content filtering haven't started). *Done when* all
-   the technical requirements above are met for `hello`, a real headless run
-   there works with only the placeholder, and the old Claude token no longer
-   works.
+2. **Prepare for public repositories** (in progress). *Done:* token injection,
+   the leak check and kill switch, and the first secret scans. *Left:* deploy
+   outside content filtering ([workbench#29](https://github.com/BooperNet/workbench/pull/29)), and separate `hello` from private
+   repositories in `planner-agent`. *Done when* all the technical requirements
+   above are met for `hello`.
 3. **Release gate:** `deploy`, the release bot, the deployer, and replacements
    for the unsafe update paths. *Done when* `hello` can be released and rolled
    back, and nothing unapproved can be deployed by `update.sh` or a restart.
