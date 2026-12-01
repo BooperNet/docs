@@ -6,9 +6,12 @@ gates as is safe. It builds on the
 today.
 
 **Status (2026-12-01):** steps 1 and 2 of the [build order](#build-order) are
-done. All repositories are public, and all except `infra` have a first ruleset
-on `main`. The rest is planned, including auto-merge and the release gate. Until
-a step is done, don't rely on the controls it adds.
+done, and steps 3, 4 and 6 have started. `hello` runs an approved release, which
+the release bot proposed and the user approved. `hello`, `phone-remote` and
+`workbench` have CI and all three rulesets. The merge bot is deployed and was
+tested in `hello`, but **auto-merge is off everywhere**. `phone-remote` and the
+control plane don't use releases yet. Until a step is done, don't rely on the
+controls it adds.
 
 ## Goal
 
@@ -38,8 +41,8 @@ stopping.
 | Repository | Visibility | Agents | Merges to `main` |
 | --- | --- | --- | --- |
 | App repositories (`hello`, `phone-remote`, `workbench`) | Public | Only the issue's repositories | Merge bot, after user review if held |
-| `ci` (new): shared workflows | Public | No write access | User |
-| `deploy` (new): release manifests and deployment config | Public, with no secrets or private details | No write access | User; **merging a release PR approves the release** |
+| [`ci`](https://github.com/BooperNet/ci): shared workflows | Public | No write access | User |
+| [`deploy`](https://github.com/BooperNet/deploy): release manifest, deployment config and the deployer | Public, with no secrets or private details | No write access | User; **merging a release PR approves the release** |
 | `infra` | Public (as now) | No write access | User, who also approves each Terraform apply |
 | `docs` | Public | Only workbenches that have been given access | User |
 
@@ -102,23 +105,52 @@ Rulesets on the same branch apply together. Each app repository gets three for
 - **Admins can change the rules.** This includes any `gh` or Claude Code session
   on the Mac that uses the user's login. Don't run unapproved code there.
 
-Whether a GitHub App can bypass only the "who can update `main`" ruleset while
-the others still apply is **not yet confirmed**. Test it in `hello` before
-relying on it.
+**An App can bypass only the "who can update `main`" ruleset, while the others
+still apply.** This was tested in `hello` on 2026-12-01 (see
+[below](#tested-in-hello)). The merge bot can work this way.
 
-**Running now:** one ruleset on `main` in `hello`, `phone-remote`, `workbench`
-and `docs`. It requires a PR (with no approvals) and blocks deletion and force
-pushes. Nobody can bypass it. In `hello`, GitHub refused a direct push and an API
-write to `main`, even with an admin login. It **doesn't** require checks or limit
-who can merge yet. Until it does, only the gateway stops agents from merging
-PRs.
+**Running now:**
+
+- `hello`, `phone-remote` and `workbench` have all three rulesets. Only the user
+  can merge: the merge bot has no bypass. They require `ci / result` (`hello`)
+  or `result` (the others) from GitHub Actions (app ID 15368). In `workbench`,
+  almost all the code is protected, because it contains the limits that agents
+  work under.
+- `docs` has the integrity ruleset, without checks, and "who can update `main`".
+- `ci` has the integrity ruleset, without checks. The agents' App can't access
+  it.
+- **GitHub itself stops agents from merging in every repository they can
+  access.** In `phone-remote`, `workbench` and `docs`, it refused the agents' App
+  when it tried to merge its own PR (after CI passed, where there is CI), move
+  `main`, write a file on it, merge a branch into it, and fake a check. This was
+  tested without the gateway's write rules.
+- `deploy` has two rulesets. Nobody can bypass the integrity ruleset, which
+  requires its `result` check. "Release approval" requires the user's approval of
+  the latest push, and only the user can bypass it, through PRs. "Who can update
+  `main`" was removed at the user's request: it made every release need a
+  bypass, so using one wasn't a warning sign. **This means that the release bot
+  could merge a release once the user has approved it.** It can't change what was
+  approved without needing approval again, and merging doesn't deploy anything.
+  The agents' App can't access `deploy`.
+- **The release bot** (`propose` in `deploy`) has no bypass. It opened its first
+  real PR (deploy#3), which the user approved and merged. That needed the bypass
+  for the ruleset that has since been removed. **Sessions on the Mac with the
+  user's login can still bypass rules**, so GitHub doesn't separate them from
+  the user.
+- `infra` doesn't have these rulesets.
 
 ### CI
 
 - App repositories call workflows in `ci`, pinned to a full commit SHA.
 - **A fixed workflow still runs code agents control**, such as tests and package
   scripts. Use GitHub-hosted runners, read-only tokens and no secrets.
-- Policy checks run in their own job, which never runs code from the PR.
+- **Code from the PR only runs in containers,** never on the runner itself,
+  where it could change what later steps do. Protected files are enforced by the
+  code owner ruleset, so there is no separate policy job.
+- **CI checks out the PR's exact commit,** not GitHub's merge with the base
+  branch. As PRs must include the latest `main`, what's tested is what gets
+  merged. Otherwise, a check that passed against another base would still count
+  after the PR is pointed at `main`.
 - GitHub counts a job skipped by a condition as passing. A final job always
   runs, and fails unless every required job succeeded. Required workflows don't
   use path filters, because a workflow skipped that way stays pending.
@@ -126,6 +158,61 @@ PRs.
   control plane's current check lookup shows API errors as "No checks" and its
   merge call doesn't specify a commit, so **neither can be used for auto-merge
   as it is**.
+
+- **Swift can't run in a container on macOS runners.** It has its own job, with
+  a read-only token and no secrets. A PR could fake that job's result, but not
+  the others'.
+- **The first run in `workbench` found a weakness in the gateway:** its limit on
+  nested JSON was Python's own, so amd64 accepted what arm64 refused. The limit
+  is now fixed at 100 levels, and is running in all three gateways
+  ([workbench#32](https://github.com/BooperNet/workbench/pull/32)).
+
+### Tested in `hello`
+
+On 2026-12-01, without the gateway's write allowlist and deny rules. The test
+used the agents' App, with the same permissions as agents. None of the refused
+attempts changed `main`.
+
+| As | Refused by GitHub | Allowed |
+| --- | --- | --- |
+| **Agents' App** | Merging any PR, also one that passes CI; updating, force-pushing or deleting `main`; writing a file on it; merging a branch into it; "Update branch" on a PR whose head is `main`; fake statuses and check runs; changing a workflow; adding a ruleset | Pushing branches and opening PRs |
+| **User (admin)** | Merging a PR that failed or skipped CI, also after posting a fake passing status | Merging a good PR with the same API call as the control panel |
+| **Merge bot** (the agents' App, with a temporary bypass of one ruleset, since removed) | Merging a good PR that is behind `main`, one that fails CI, one with protected files that passes CI, or one at the wrong commit; updating `main` directly | Merging a good, up-to-date PR at its tested commit |
+
+**Not tested:** merging from the control panel itself, the user's bypass for
+protected files, a PR whose base branch is changed after its checks pass, and
+PRs from forks. The merge bot's attempt on a PR that skipped CI doesn't count,
+because the PR also had a conflict. Nobody can bypass that rule, and the user's
+attempt without a conflict was refused.
+
+### Merge bot tests in `hello`
+
+On 2026-12-01, the deployed code was run with a separate, temporary plan, real
+agents, CI and merges. The live bot stayed off. The bot's App could only bypass
+"who can update `main`", for PRs only, and only during the test. Pull requests
+38 to 40, 44 and 46 were merged automatically. For the first three, the merged
+code was compared with the tested commit, and was identical.
+
+| Test | Result |
+| --- | --- |
+| No bypass | GitHub refused the merges |
+| An issue that depends on another | Started by itself after that merge was recorded |
+| CI failure and conflicts | Sent back, fixed by the agents, then merged. One PR needed both tries. |
+| PR behind `main`, without conflicts | Updated by the bot with a commit signed by GitHub, tested again, then merged |
+| An agent closes an issue as completed | The issue that depends on it didn't start |
+| Push after the run ended | Not accepted, and needs the user |
+| 5 commits waiting for a release | Stopped merging |
+| Stopped (the test's version of removing the repository from the config) | Did nothing |
+
+**`Closes #n` closed nothing:** GitHub linked the issues, but didn't close them
+when the bot merged. The App has no access to issues, which is probably why. So
+finished issues stay open until the user closes them. Giving the App access just
+to close them could let agents close any issue with `Closes #n`.
+
+**Not tested:** this bot with a protected file (it reached the release limit
+first; GitHub refused that for another App with the same kind of bypass), real
+plans and their pages, notifications, several repositories, and a crash during a
+merge (only in unit tests).
 
 ## Public repositories
 
@@ -222,6 +309,25 @@ after the switch, GitHub can accept it without keeping it.
 
 ## Releases and the Mac
 
+**Running since 2026-12-01, for `hello` only:** two approved releases have been
+deployed ([deploy#1](https://github.com/BooperNet/deploy/pull/1) and
+[deploy#3](https://github.com/BooperNet/deploy/pull/3)), so `hello` runs commit
+`f7b56d5cdb93`. `update.sh` and `up.sh` only start its recorded image
+([infra#9](https://github.com/BooperNet/infra/pull/9)). After a restart of the
+VM, all 8 containers came back by themselves with the same images in about 21
+seconds, including that release.
+**`update.sh` still deploys whatever is on `main` for `phone-remote` and the
+control plane.** The deployer can't handle them yet, because it checks a new
+image without secrets, and they need secrets to start. It's run by hand:
+merging a release doesn't deploy it.
+
+Real containers on a separate network were used to test failed health checks,
+restoring the earlier release when a new one fails after starting, not retrying
+it, commits that aren't on `main`, unpinned base images, moved tags, starting
+offline, and going back to an older release. **Not tested:** a rollback of the
+live `hello`, the changed `up.sh` and full `update.sh` on the live setup, and a
+release PR that tries to change its own check.
+
 A **release manifest** lists the exact commit of each app repository and the
 deployment config. The **deployer** on the Mac:
 
@@ -237,8 +343,8 @@ deployment config. The **deployer** on the Mac:
 
 **Before auto-merge is turned on:**
 
-- `infra/ops/update.sh` stops deploying `main`, which it does today, and
-  `infra/ops/up.sh` starts only recorded images.
+- `infra/ops/update.sh` stops deploying `main`, and `infra/ops/up.sh` starts only
+  recorded images, for every app that gets auto-merge. *Done for `hello`.*
 - `wb`, ops scripts, Mac app builds and local checkouts use approved commits.
   Code, `CLAUDE.md`, hooks, editor tasks and package scripts from an unapproved
   commit could affect the Mac, so review those commits as a diff or in a
@@ -303,11 +409,16 @@ gateways, production and the visibility of any new repository.
    running. The final secret scans were clean, all repositories are public, and
    the first rulesets are on. The kill switch hasn't been tested on a real
    workbench.
-3. **Release gate:** `deploy`, the release bot, the deployer, and replacements
-   for the unsafe update paths. *Done when* `hello` can be released and rolled
+3. **Release gate** (started). *Done:* `deploy`, the deployer, `hello`'s first
+   release, and its update paths. The release bot's first
+   release and the VM restart test are also done. *Left:* a live rollback. `phone-remote` and the control plane follow in step 6,
+   and need support for secrets first. *Done when* `hello` can be released and rolled
    back, and nothing unapproved can be deployed by `update.sh` or a restart.
-4. **CI and auto-merge in `hello`:** `ci`, the other rulesets and the merge bot.
-   CI can be built before step 3 is done. *Done when* GitHub refuses each of
+4. **CI and auto-merge in `hello`** (started). *Done:* `ci`, CI in `hello`, all
+   three rulesets, and the [tests above](#tested-in-hello). The merge bot
+   is also built, deployed and [tested](#merge-bot-tests-in-hello)
+   ([workbench#30](https://github.com/BooperNet/workbench/pull/30)). *Left:*
+   turning it on, which waits for step 3 and the user's OK. *Done when* GitHub refuses each of
    these in tests run without the gateway in the way: direct API writes, merges
    with the agents' App, skipped, missing or faked checks, unapproved changes to
    protected files, and merge bot PRs that fail checks. The merge bot must also
@@ -318,8 +429,10 @@ gateways, production and the visibility of any new repository.
    of three dependent issues in `hello` finishes without the user, including a
    CI failure and a conflict. A misleading `Closes #n` must not unblock
    anything.
-6. **`phone-remote`, then `workbench`.** Repeat the tests in steps 3 and 4 for
-   each one.
+6. **`phone-remote`, then `workbench`** (started). *Done:* CI, all three rulesets
+   and tests of what the agents' App can do. *Left:* releases and auto-merge.
+   Repeat the remaining tests in steps 3 and 4 for each one. Most of `workbench`
+   should always need the user's review.
    Expect more held PRs in `workbench`.
 7. **Multi-repo change sets**, once the open question above is answered and two
    repositories need them. Issue and release formats use lists of repositories
