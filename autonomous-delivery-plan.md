@@ -8,8 +8,8 @@ today.
 **Status (2026-12-01):** steps 1 and 2 of the [build order](#build-order) are
 done, and steps 3, 4 and 6 have started. `hello` runs an approved release, which
 the release bot proposed and the user approved. `hello`, `phone-remote` and
-`workbench` have CI and all three rulesets. The merge bot is deployed and was
-tested in `hello`, but **auto-merge is off everywhere**. `phone-remote` and the
+`workbench` have CI and all three rulesets. **Auto-merge is on in `hello` only**, and
+hasn't been used with a real plan yet. `phone-remote` and the
 control plane don't use releases yet. Until a step is done, don't rely on the
 controls it adds.
 
@@ -111,8 +111,9 @@ still apply.** This was tested in `hello` on 2026-12-01 (see
 
 **Running now:**
 
-- `hello`, `phone-remote` and `workbench` have all three rulesets. Only the user
-  can merge: the merge bot has no bypass. They require `ci / result` (`hello`)
+- `hello`, `phone-remote` and `workbench` have all three rulesets. In `hello`, the
+  merge bot can bypass "who can update `main`", for PRs only, so it and the user
+  can merge. In the others, only the user can. They require `ci / result` (`hello`)
   or `result` (the others) from GitHub Actions (app ID 15368). In `workbench`,
   almost all the code is protected, because it contains the limits that agents
   work under.
@@ -187,8 +188,8 @@ attempt without a conflict was refused.
 
 ### Merge bot tests in `hello`
 
-On 2026-12-01, the deployed code was run with a separate, temporary plan, real
-agents, CI and merges. The live bot stayed off. The bot's App could only bypass
+Before auto-merge was turned on, the deployed code was run on 2026-12-01 with a
+separate, temporary plan, real agents, CI and merges. The live bot stayed off. The bot's App could only bypass
 "who can update `main`", for PRs only, and only during the test. Pull requests
 38 to 40, 44 and 46 were merged automatically. For the first three, the merged
 code was compared with the tested commit, and was identical.
@@ -309,10 +310,12 @@ after the switch, GitHub can accept it without keeping it.
 
 ## Releases and the Mac
 
-**Running since 2026-12-01, for `hello` only:** two approved releases have been
-deployed ([deploy#1](https://github.com/BooperNet/deploy/pull/1) and
-[deploy#3](https://github.com/BooperNet/deploy/pull/3)), so `hello` runs commit
-`f7b56d5cdb93`. `update.sh` and `up.sh` only start its recorded image
+**Running since 2026-12-01, for `hello` only:** `hello` runs
+commit `f7b56d5cdb93`. A live rollback worked: `hello` went back to its earlier
+release ([deploy#4](https://github.com/BooperNet/deploy/pull/4)), and then
+forward again ([deploy#5](https://github.com/BooperNet/deploy/pull/5)). The
+release bot opened both PRs, and the user approved and merged them. GitHub
+recorded the merge of deploy#5 as `pass`, so it needed no bypass. `update.sh` and `up.sh` only start its recorded image
 ([infra#9](https://github.com/BooperNet/infra/pull/9)). After a restart of the
 VM, all 8 containers came back by themselves with the same images in about 21
 seconds, including that release.
@@ -324,8 +327,7 @@ merging a release doesn't deploy it.
 Real containers on a separate network were used to test failed health checks,
 restoring the earlier release when a new one fails after starting, not retrying
 it, commits that aren't on `main`, unpinned base images, moved tags, starting
-offline, and going back to an older release. **Not tested:** a rollback of the
-live `hello`, the changed `up.sh` and full `update.sh` on the live setup, and a
+offline, and going back to an older release. **Not tested:** the changed `up.sh` and full `update.sh` on the live setup, and a
 release PR that tries to change its own check.
 
 A **release manifest** lists the exact commit of each app repository and the
@@ -411,14 +413,16 @@ gateways, production and the visibility of any new repository.
    workbench.
 3. **Release gate** (started). *Done:* `deploy`, the deployer, `hello`'s first
    release, and its update paths. The release bot's first
-   release and the VM restart test are also done. *Left:* a live rollback. `phone-remote` and the control plane follow in step 6,
+   release, the VM restart and a live rollback are also done. *Left:* the tests
+   listed under [Releases and the Mac](#releases-and-the-mac). `phone-remote` and the control plane follow in step 6,
    and need support for secrets first. *Done when* `hello` can be released and rolled
    back, and nothing unapproved can be deployed by `update.sh` or a restart.
 4. **CI and auto-merge in `hello`** (started). *Done:* `ci`, CI in `hello`, all
    three rulesets, and the [tests above](#tested-in-hello). The merge bot
    is also built, deployed and [tested](#merge-bot-tests-in-hello)
-   ([workbench#30](https://github.com/BooperNet/workbench/pull/30)). *Left:*
-   turning it on, which waits for step 3 and the user's OK. *Done when* GitHub refuses each of
+   ([workbench#30](https://github.com/BooperNet/workbench/pull/30)). Auto-merge was
+   turned on in `hello` on 2026-12-01, with the user's OK. *Left:* a first real
+   plan, including a protected file. *Done when* GitHub refuses each of
    these in tests run without the gateway in the way: direct API writes, merges
    with the agents' App, skipped, missing or faked checks, unapproved changes to
    protected files, and merge bot PRs that fail checks. The merge bot must also
