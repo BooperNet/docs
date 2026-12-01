@@ -369,10 +369,12 @@ the workbench name and the kind of event.
   come from the user's identity, never the bot's.
 - Updates arrive by GitHub webhook (a Tunnel path that skips Access and checks
   GitHub's signature instead) or by polling.
-- **Deployments are manual today, with no approval gate:** `infra/ops/update.sh`
-  deploys whatever is on `main`.
-- *Planned:* automatic merges enforced by rulesets, and releases approved as PRs
-  in a `deploy` repository, outside the control plane. This replaces the earlier
+- **`hello` only runs approved releases**, which are PRs in
+  [`deploy`](https://github.com/BooperNet/deploy), outside the control plane.
+  The deployer is run by hand. **The other apps have no approval gate yet:**
+  `infra/ops/update.sh` deploys whatever is on their `main`.
+- *Planned:* releases for the other apps, and automatic merges enforced by
+  rulesets. This replaces the earlier
   idea of approving deployments in the control plane with GitHub environments.
   See the [delivery plan](autonomous-delivery-plan.md).
 

@@ -7,9 +7,10 @@ today.
 
 **Status (2026-12-01):** steps 1 and 2 of the [build order](#build-order) are
 done. All repositories are public, and all except `infra` have a first ruleset
-on `main`. Step 4 has started: `hello` has CI and all three rulesets. The rest is
-planned, including the release gate, the merge bot and auto-merge. Until a step
-is done, don't rely on the controls it adds.
+on `main`. Steps 3 and 4 have started: `hello` runs an approved release, and has
+CI and all three rulesets. `phone-remote` and the control plane don't use
+releases yet. The release bot, the merge bot and auto-merge are planned. Until a
+step is done, don't rely on the controls it adds.
 
 ## Goal
 
@@ -40,7 +41,7 @@ stopping.
 | --- | --- | --- | --- |
 | App repositories (`hello`, `phone-remote`, `workbench`) | Public | Only the issue's repositories | Merge bot, after user review if held |
 | [`ci`](https://github.com/BooperNet/ci): shared workflows | Public | No write access | User |
-| `deploy` (new): release manifests and deployment config | Public, with no secrets or private details | No write access | User; **merging a release PR approves the release** |
+| [`deploy`](https://github.com/BooperNet/deploy): release manifest, deployment config and the deployer | Public, with no secrets or private details | No write access | User; **merging a release PR approves the release** |
 | `infra` | Public (as now) | No write access | User, who also approves each Terraform apply |
 | `docs` | Public | Only workbenches that have been given access | User |
 
@@ -117,6 +118,15 @@ still apply.** This was tested in `hello` on 2026-12-01 (see
   pushes. It **doesn't** require checks or limit who can merge. In
   `phone-remote`, `workbench` and `docs`, only the gateway stops agents from
   merging PRs. The agents' App can't access `ci`.
+- `deploy` has three rulesets. Nobody can bypass the integrity ruleset, which
+  requires its `result` check. The others require the user's approval of the
+  latest push, and let only the user update `main`. The user can bypass those
+  two, through PRs only. The agents' App can't access `deploy`.
+- **Until there is a release bot, release PRs come from the user's account.**
+  The user can't approve those, so merging them uses that bypass. Deploy#1 was
+  merged this way, by Claude Code with the user's login and on the user's
+  explicit instruction. This means **sessions on the Mac with that login can
+  merge releases**, so GitHub doesn't separate them from the user.
 - `infra` doesn't have these rulesets.
 
 ### CI
@@ -252,6 +262,23 @@ after the switch, GitHub can accept it without keeping it.
 
 ## Releases and the Mac
 
+**Running since 2026-12-01, for `hello` only:** its first release
+([deploy#1](https://github.com/BooperNet/deploy/pull/1), commit `52b0cbb7202b`)
+is live. `update.sh` and `up.sh` only start its recorded image
+([infra#9](https://github.com/BooperNet/infra/pull/9)).
+**`update.sh` still deploys whatever is on `main` for `phone-remote` and the
+control plane.** The deployer can't handle them yet, because it checks a new
+image without secrets, and they need secrets to start. It's run by hand:
+merging a release doesn't deploy it.
+
+Real containers on a separate network were used to test failed health checks,
+restoring the earlier release when a new one fails after starting, not retrying
+it, commits that aren't on `main`, unpinned base images, moved tags, starting
+offline, and going back to an older release. **Not tested:** a rollback of the
+live `hello`, its release after the VM restarts, the changed `up.sh` and
+`update.sh` on the live setup (only `update.sh --check`), and a release PR that
+tries to change its own check.
+
 A **release manifest** lists the exact commit of each app repository and the
 deployment config. The **deployer** on the Mac:
 
@@ -267,8 +294,8 @@ deployment config. The **deployer** on the Mac:
 
 **Before auto-merge is turned on:**
 
-- `infra/ops/update.sh` stops deploying `main`, which it does today, and
-  `infra/ops/up.sh` starts only recorded images.
+- `infra/ops/update.sh` stops deploying `main`, and `infra/ops/up.sh` starts only
+  recorded images, for every app that gets auto-merge. *Done for `hello`.*
 - `wb`, ops scripts, Mac app builds and local checkouts use approved commits.
   Code, `CLAUDE.md`, hooks, editor tasks and package scripts from an unapproved
   commit could affect the Mac, so review those commits as a diff or in a
@@ -333,8 +360,10 @@ gateways, production and the visibility of any new repository.
    running. The final secret scans were clean, all repositories are public, and
    the first rulesets are on. The kill switch hasn't been tested on a real
    workbench.
-3. **Release gate:** `deploy`, the release bot, the deployer, and replacements
-   for the unsafe update paths. *Done when* `hello` can be released and rolled
+3. **Release gate** (started). *Done:* `deploy`, the deployer, `hello`'s first
+   release, and its update paths. *Left:* the release bot, and a live rollback
+   and VM restart test. `phone-remote` and the control plane follow in step 6,
+   and need support for secrets first. *Done when* `hello` can be released and rolled
    back, and nothing unapproved can be deployed by `update.sh` or a restart.
 4. **CI and auto-merge in `hello`** (started). *Done:* `ci`, CI in `hello`, all
    three rulesets, and the [tests above](#tested-in-hello). *Left:* the merge bot
