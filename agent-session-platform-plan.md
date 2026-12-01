@@ -201,8 +201,8 @@ HTTPS and `gh` work unchanged.
   Mac ([workbench#27](https://github.com/BooperNet/workbench/pull/27)).
 - All repositories are public. On `main` in every one except `infra`, GitHub
   requires PRs and blocks force pushes and deletion, also for admins. In
-  `hello`, it also requires CI and stops agents from merging. Elsewhere, only
-  the gateway stops them. The delivery plan adds the rest.
+  `hello`, `phone-remote` and `workbench`, it also requires CI. In those and
+  `docs`, it stops agents from merging. The delivery plan adds the rest.
 
 Limits, which need a fallback:
 
