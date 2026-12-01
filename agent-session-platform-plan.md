@@ -200,9 +200,9 @@ HTTPS and `gh` work unchanged.
   Repeated blocked attempts lock the workbench until the user unlocks it on the
   Mac ([workbench#27](https://github.com/BooperNet/workbench/pull/27)).
 - All repositories are public. On `main` in every one except `infra`, GitHub
-  requires PRs and blocks force pushes and deletion, also for admins. It doesn't
-  limit who can merge yet, so only the gateway stops agents from merging. The
-  delivery plan adds the rest.
+  requires PRs and blocks force pushes and deletion, also for admins. In
+  `hello`, it also requires CI and stops agents from merging. Elsewhere, only
+  the gateway stops them. The delivery plan adds the rest.
 
 Limits, which need a fallback:
 

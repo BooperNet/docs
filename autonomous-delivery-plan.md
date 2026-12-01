@@ -7,8 +7,9 @@ today.
 
 **Status (2026-12-01):** steps 1 and 2 of the [build order](#build-order) are
 done. All repositories are public, and all except `infra` have a first ruleset
-on `main`. The rest is planned, including auto-merge and the release gate. Until
-a step is done, don't rely on the controls it adds.
+on `main`. Step 4 has started: `hello` has CI and all three rulesets. The rest is
+planned, including the release gate, the merge bot and auto-merge. Until a step
+is done, don't rely on the controls it adds.
 
 ## Goal
 
@@ -38,7 +39,7 @@ stopping.
 | Repository | Visibility | Agents | Merges to `main` |
 | --- | --- | --- | --- |
 | App repositories (`hello`, `phone-remote`, `workbench`) | Public | Only the issue's repositories | Merge bot, after user review if held |
-| `ci` (new): shared workflows | Public | No write access | User |
+| [`ci`](https://github.com/BooperNet/ci): shared workflows | Public | No write access | User |
 | `deploy` (new): release manifests and deployment config | Public, with no secrets or private details | No write access | User; **merging a release PR approves the release** |
 | `infra` | Public (as now) | No write access | User, who also approves each Terraform apply |
 | `docs` | Public | Only workbenches that have been given access | User |
@@ -102,23 +103,34 @@ Rulesets on the same branch apply together. Each app repository gets three for
 - **Admins can change the rules.** This includes any `gh` or Claude Code session
   on the Mac that uses the user's login. Don't run unapproved code there.
 
-Whether a GitHub App can bypass only the "who can update `main`" ruleset while
-the others still apply is **not yet confirmed**. Test it in `hello` before
-relying on it.
+**An App can bypass only the "who can update `main`" ruleset, while the others
+still apply.** This was tested in `hello` on 2026-12-01 (see
+[below](#tested-in-hello)). The merge bot can work this way.
 
-**Running now:** one ruleset on `main` in `hello`, `phone-remote`, `workbench`
-and `docs`. It requires a PR (with no approvals) and blocks deletion and force
-pushes. Nobody can bypass it. In `hello`, GitHub refused a direct push and an API
-write to `main`, even with an admin login. It **doesn't** require checks or limit
-who can merge yet. Until it does, only the gateway stops agents from merging
-PRs.
+**Running now:**
+
+- `hello` has all three rulesets. Only the user can merge, as there is no merge
+  bot yet. The integrity ruleset requires `ci / result` from GitHub Actions (app
+  ID 15368).
+- `phone-remote`, `workbench`, `docs` and `ci` have one ruleset, which nobody can
+  bypass. It requires a PR (with no approvals) and blocks deletion and force
+  pushes. It **doesn't** require checks or limit who can merge. In
+  `phone-remote`, `workbench` and `docs`, only the gateway stops agents from
+  merging PRs. The agents' App can't access `ci`.
+- `infra` doesn't have these rulesets.
 
 ### CI
 
 - App repositories call workflows in `ci`, pinned to a full commit SHA.
 - **A fixed workflow still runs code agents control**, such as tests and package
   scripts. Use GitHub-hosted runners, read-only tokens and no secrets.
-- Policy checks run in their own job, which never runs code from the PR.
+- **Code from the PR only runs in containers,** never on the runner itself,
+  where it could change what later steps do. Protected files are enforced by the
+  code owner ruleset, so there is no separate policy job.
+- **CI checks out the PR's exact commit,** not GitHub's merge with the base
+  branch. As PRs must include the latest `main`, what's tested is what gets
+  merged. Otherwise, a check that passed against another base would still count
+  after the PR is pointed at `main`.
 - GitHub counts a job skipped by a condition as passing. A final job always
   runs, and fails unless every required job succeeded. Required workflows don't
   use path filters, because a workflow skipped that way stays pending.
@@ -126,6 +138,24 @@ PRs.
   control plane's current check lookup shows API errors as "No checks" and its
   merge call doesn't specify a commit, so **neither can be used for auto-merge
   as it is**.
+
+### Tested in `hello`
+
+On 2026-12-01, without the gateway's write allowlist and deny rules. The test
+used the agents' App, with the same permissions as agents. None of the refused
+attempts changed `main`.
+
+| As | Refused by GitHub | Allowed |
+| --- | --- | --- |
+| **Agents' App** | Merging any PR, also one that passes CI; updating, force-pushing or deleting `main`; writing a file on it; merging a branch into it; "Update branch" on a PR whose head is `main`; fake statuses and check runs; changing a workflow; adding a ruleset | Pushing branches and opening PRs |
+| **User (admin)** | Merging a PR that failed or skipped CI, also after posting a fake passing status | Merging a good PR with the same API call as the control panel |
+| **Merge bot** (the agents' App, with a temporary bypass of one ruleset, since removed) | Merging a good PR that is behind `main`, one that fails CI, one with protected files that passes CI, or one at the wrong commit; updating `main` directly | Merging a good, up-to-date PR at its tested commit |
+
+**Not tested:** merging from the control panel itself, the user's bypass for
+protected files, a PR whose base branch is changed after its checks pass, and
+PRs from forks. The merge bot's attempt on a PR that skipped CI doesn't count,
+because the PR also had a conflict. Nobody can bypass that rule, and the user's
+attempt without a conflict was refused.
 
 ## Public repositories
 
@@ -306,8 +336,9 @@ gateways, production and the visibility of any new repository.
 3. **Release gate:** `deploy`, the release bot, the deployer, and replacements
    for the unsafe update paths. *Done when* `hello` can be released and rolled
    back, and nothing unapproved can be deployed by `update.sh` or a restart.
-4. **CI and auto-merge in `hello`:** `ci`, the other rulesets and the merge bot.
-   CI can be built before step 3 is done. *Done when* GitHub refuses each of
+4. **CI and auto-merge in `hello`** (started). *Done:* `ci`, CI in `hello`, all
+   three rulesets, and the [tests above](#tested-in-hello). *Left:* the merge bot
+   and its own checks. Auto-merge waits for step 3. *Done when* GitHub refuses each of
    these in tests run without the gateway in the way: direct API writes, merges
    with the agents' App, skipped, missing or faked checks, unapproved changes to
    protected files, and merge bot PRs that fail checks. The merge bot must also
