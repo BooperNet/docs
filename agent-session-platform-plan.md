@@ -12,6 +12,11 @@ This is an experiment in managing AI workflows securely. Its success measure
 is how much an agent can do unattended without the user giving up control of
 anything that matters.
 
+The [autonomous delivery plan](autonomous-delivery-plan.md) covers what comes
+next: automatic merges, release approval, public repositories, issues without
+plans, and issues that cover several repositories. This document describes how
+things work until those changes are built.
+
 ## Concepts
 
 - **Workbench**: an isolated environment where an agent works: its own
@@ -21,8 +26,8 @@ anything that matters.
   Control session), and it is either **linked to a plan** or **standalone**.
 - **Control plane** ("Workbench" in the UI for now): the one trusted service
   that creates and manages workbenches. It holds the credentials, enforces
-  network policy, handles agent requests, shows pull requests and deployments
-  for approval, and schedules work from plans.
+  network policy, handles agent requests, shows pull requests for approval,
+  and schedules work from plans.
 - **Egress gateway**: the workbench's only way out to the network. It enforces
   the allowlist and adds credentials to outgoing requests.
 - **Plan**: a GitHub parent issue with sub-issues and a GitHub Project, plus a
@@ -184,10 +189,16 @@ HTTPS and `gh` work unchanged.
   refuses a mutation) when it can't tell.
 - The App's own permissions are the ceiling. It has no Workflows,
   Administration, Secrets or Environments permission.
-- Whatever the token allows, the gateway refuses merges (REST and GraphQL),
-  repository settings, secrets, workflow runs, deployments, `DELETE`s, and
-  pushes to `main` or `master`. Repository rules on `main` remain the
-  primary control.
+- The gateway's deny rules cover the usual merge requests, repository settings,
+  secrets, workflow runs, deployments, `DELETE`s, and `git push` to `main` or
+  `master`. **They miss several other ways to change `main`.**
+  [workbench#26](https://github.com/BooperNet/workbench/pull/26) adds an
+  allowlist that limits pushes to `wb/*`, allows only specific PR and issue
+  writes, and refuses any write it can't fully read. A gateway is only fixed
+  once it has been recreated with the new image.
+- Private repositories on the Free plan can't have rulesets on `main`, so today
+  the gateway is the only technical control there. Rulesets are part of the
+  delivery plan.
 
 Limits, which need a fallback:
 
@@ -314,7 +325,9 @@ the workbench name and the kind of event.
   merged its PR with "Closes #n". Closed by an agent, or as not planned,
   doesn't count. Project status isn't used, because GitHub sets it to Done for
   any closed issue. Dependent issues wait for the user's merge: there are no
-  stacked branches or automatic merges.
+  stacked branches or automatic merges. *Planned:* automatic merges, tracked in
+  the control plane's own records (see the
+  [delivery plan](autonomous-delivery-plan.md#process-and-gates)).
 - Approving, editing and reverting are refused if the issue changed after the
   user opened it. Text that isn't approved yet is shown as source, with
   invisible characters written out.
@@ -350,12 +363,14 @@ the workbench name and the kind of event.
 - The control plane lists open PRs across managed repositories with checks and
   diffs. The user approves through GitHub OAuth as themselves, so approvals
   come from the user's identity, never the bot's.
-- Deployments use GitHub environments with required reviewers. The control
-  plane shows pending deployments and approves them through the GitHub API.
 - Updates arrive by GitHub webhook (a Tunnel path that skips Access and checks
   GitHub's signature instead) or by polling.
-- Repository rules on `main`: require a PR, the user's approval, and passing
-  checks, with no bypass.
+- **Deployments are manual today, with no approval gate:** `infra/ops/update.sh`
+  deploys whatever is on `main`.
+- *Planned:* automatic merges enforced by rulesets, and releases approved as PRs
+  in a `deploy` repository, outside the control plane. This replaces the earlier
+  idea of approving deployments in the control plane with GitHub environments.
+  See the [delivery plan](autonomous-delivery-plan.md).
 
 ## Control plane UI
 
@@ -364,7 +379,7 @@ lives in `workbench/control/` (React, Vite); its `src/shared/types.ts` is the
 API contract for the Phase 3 server.
 
 - **Inbox**: everything waiting on the user: agent requests, blocked runs,
-  issues changed since approval, unplanned issues, deployments, and PRs.
+  issues changed since approval, unplanned issues, and PRs.
 - **Workbenches**: list, create (mode, plan link, setup), and each
   workbench's overview, runs and settings (network and credential checklists,
   gateway mode, resources, destroy).
@@ -391,7 +406,10 @@ Accepted for now:
 
 - The Podman socket gives the control plane control of the whole Podman VM,
   including `cloudflared`. The control plane must not run agent-written code.
-- Claude auth inside a workbench is readable by its agent.
+- Claude auth inside a workbench is readable by its agent. **This is accepted
+  only while the repositories it can write to are private.** It must be fixed
+  before any of them goes public (see the
+  [delivery plan](autonomous-delivery-plan.md#public-repositories)).
 - Repositories with CI that uses secrets on PRs (for example `infra`) stay out
   of scope until PR workflows are shown to be safe from agent-written changes.
 - The host is a Mac with a 6 GiB Podman machine. A headless run is capped at
@@ -483,11 +501,17 @@ scheduled run after a merge, and trying the UI on a phone.
   user's reviews and merges. It stays within its estimates, and nothing
   scheduled starts when the usage check fails or there is no usable reading.
 
-### Phase 6: Interactive workbenches and deployments
+### Autonomous delivery (started)
+
+This comes before Phase 6. Its steps and exit tests are in the
+[delivery plan](autonomous-delivery-plan.md#build-order). It starts with the
+gateway's write allowlist
+([workbench#26](https://github.com/BooperNet/workbench/pull/26)).
+
+### Phase 6: Interactive workbenches
 
 - Login console; interactive workbenches, standalone or linked to a plan,
   created from the control plane.
-- Deployment approvals through GitHub environments.
 - **Exit:** an interactive workbench can be created and logged in to entirely
   from the phone.
 
@@ -514,10 +538,13 @@ scheduled run after a merge, and trying the UI on a phone.
   (`SSL_CERT_FILE`, `GIT_SSL_CAINFO`), and Claude Code works with
   `NODE_EXTRA_CA_CERTS`. npm and pip are passed through, not decrypted, so
   they need no CA. All of this is still untested with a real token.
-- `contents: write` also allows merging through the API, so the gateway
-  blocks merge endpoints and GraphQL mutations, and pushes to `main` (seen in
-  `git-receive-pack`). Bodies over 20 MB can't be inspected, so those rules
-  fail closed. Repository rules on `main` remain the primary control.
+- Can deny rules keep a token with `contents: write` from changing `main`?
+  *Answered:* no. Offline tests found direct REST and GraphQL writes, and
+  disguised GraphQL merges, that the rules missed. The allowlist in
+  [workbench#26](https://github.com/BooperNet/workbench/pull/26) replaces them
+  as the main control in the gateway. Pushes over 20 MB can't be inspected, so
+  they are still refused. Rulesets on `main` are still needed as a separate
+  layer.
 - Podman machine virtiofs serves stale file contents to long-running
   processes, so policy updates are pushed into the gateway with exec rather
   than through a bind-mounted file. The control plane does the same (through
