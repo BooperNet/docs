@@ -132,6 +132,9 @@ guess. Resuming a headless session interactively through Remote Control
 - **Headless:** the control plane creates a `setup-token` once and
   provides it to each headless run as `CLAUDE_CODE_OAUTH_TOKEN`.
   The token can only make model requests. Treat it as readable by the agent.
+  *In an open PR ([workbench#28](https://github.com/BooperNet/workbench/pull/28)):*
+  runs get a placeholder, and the gateway adds the token. To do that, it
+  decrypts headless runs' traffic to `api.anthropic.com`.
 - **Interactive:** Remote Control rejects that token and requires a full
   claude.ai login. The control plane provides a **login console**: a browser
   terminal (for example xterm.js over a WebSocket) attached through the
@@ -406,10 +409,13 @@ Accepted for now:
 
 - The Podman socket gives the control plane control of the whole Podman VM,
   including `cloudflared`. The control plane must not run agent-written code.
-- Claude auth inside a workbench is readable by its agent. **This is accepted
-  only while the repositories it can write to are private.** It must be fixed
-  before any of them goes public (see the
-  [delivery plan](autonomous-delivery-plan.md#public-repositories)).
+- Claude auth inside a workbench is readable by its agent.
+  - **Headless:** accepted only while the repositories it can write to are
+    private. [workbench#28](https://github.com/BooperNet/workbench/pull/28)
+    must be running, and the old token revoked, before any of them goes public
+    (see the [delivery plan](autonomous-delivery-plan.md#public-repositories)).
+  - **Interactive:** accepted, also for public repositories, because the user
+    takes part in those sessions.
 - Repositories with CI that uses secrets on PRs (for example `infra`) stay out
   of scope until PR workflows are shown to be safe from agent-written changes.
 - The host is a Mac with a 6 GiB Podman machine. A headless run is capped at

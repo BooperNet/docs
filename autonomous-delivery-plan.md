@@ -5,9 +5,10 @@ gates as is safe. It builds on the
 [platform plan](agent-session-platform-plan.md), which describes what runs
 today.
 
-**Status (2026-12-01): planned.** Only step 1 of the [build order](#build-order)
-has started. Until a step is done, don't rely on the controls it adds. No
-repository's visibility has changed.
+**Status (2026-12-01): planned.** Step 1 of the [build order](#build-order) and
+parts of step 2 are in open PRs. **None of it is running yet.** Until a step is
+done, don't rely on the controls it adds. No repository's visibility has
+changed.
 
 ## Goal
 
@@ -126,13 +127,17 @@ issues and comments. Making it private again doesn't undo a leak.
 
 ### Required before any repository agents can write to goes public
 
-1. **Agents can't read a reusable Claude credential.** Today, headless agents
-   can read the long-lived `CLAUDE_CODE_OAUTH_TOKEN`, and interactive ones can
-   read the claude.ai login. **This blocks going public.** One option for
-   headless runs is for the gateway to add the real token, as it does for other
-   credentials. It would then have to decrypt Anthropic traffic, which passes
-   through untouched today. This is untested. Interactive workbenches don't get
-   public repositories until they have a solution too.
+1. **Headless agents can't read the Claude token.** Today they can, and **this
+   blocks going public.** In [workbench#28](https://github.com/BooperNet/workbench/pull/28),
+   runs get a placeholder and the gateway adds the real token. This worked in
+   live tests, but not yet in a full issue run. Once it's running everywhere,
+   including in the control plane, **replace the token and revoke the old one**,
+   because earlier runs could read it.
+
+   Interactive agents can still read their claude.ai login. **The user accepts
+   this risk**, because the user takes part in those sessions. They can still act
+   between the user's replies. The leak check and kill switch below apply to
+   them too, but can't stop every leak.
 2. **The workbench can't leak other private data.** It has no private
    repositories, no *exposed* credentials, and no *injected* credentials that
    can read private data.
@@ -142,20 +147,47 @@ issues and comments. Making it private again doesn't undo a leak.
    the PR doesn't update running gateways. This must be done in every
    workbench before `workbench` goes public, because its code and history show
    the gaps.
-4. **The repository has been checked for secrets**: full Git history (all
+4. **The leak check and kill switch are running**
+   ([workbench#27](https://github.com/BooperNet/workbench/pull/27)) in
+   every workbench with access to the repository (see
+   [below](#leak-check-and-kill-switch)), and the control plane has been updated
+   to match.
+5. **The repository has been checked for secrets**: full Git history (all
    branches and tags) with a dedicated scanner, plus issues, PRs, comments and
    Actions logs. Rotate any real secret found; deleting it isn't enough. In
    `workbench`, confirm that the private key header in
    `gateway/test_agent_api.py` doesn't belong to a real key.
-5. **Outside content is filtered.** Outsiders' comments stay out of prompts, and
+6. **Outside content is filtered.** Outsiders' comments stay out of prompts, and
    their issues and fork PRs stay out of the control plane's queues. Today,
    manual issue runs include comments from anyone.
-6. **The user approves making that repository public.**
+7. **The user approves making that repository public.**
+
+### Leak check and kill switch
+
+- **Leak check:** the gateway blocks requests to the GitHub hosts it decrypts if
+  their URL, headers (except `Authorization`) or text seem to contain a
+  credential. This covers issues, PRs and comments before they're posted. It
+  mainly catches accidents. **It can't see files or commit messages in a push**,
+  secrets that are split or encoded, or other hosts.
+- **Kill switch:** within an hour, 3 requests blocked by the leak check, or 20
+  other refused GitHub requests, lock the workbench. The gateway refuses
+  everything, cuts open connections and stays locked after a restart. The control
+  plane stops the containers and notifies the user, if notifications are on.
+  Only `wb unlock` on the Mac removes the lock.
+- **If a real credential was blocked, rotate it**, as it may also have been sent
+  somewhere the check can't see.
+
+Someone who can influence an agent could lock its workbench on purpose. That
+stops its work, but doesn't expose anything.
 
 ### Once public
 
-- Turn on secret scanning and push protection, but don't rely on them to catch
-  everything.
+- Turn on secret scanning and push protection. These can cover pushes, which the
+  leak check can't read, but don't rely on them to catch everything. GitHub's
+  docs list several Anthropic key types, but don't say whether they include
+  `setup-token` tokens. They also don't list issues or comments among the places
+  push protection covers. Custom patterns need Team or Enterprise with Secret
+  Protection, so they aren't used.
 - Limit interactions to collaborators, and renew that before it expires (at most
   six months). Check that the bots can still work. Agents may still find outside
   text on GitHub, so it remains a prompt-injection risk.
@@ -242,9 +274,13 @@ gateways, repository visibility and production.
    [workbench#26](https://github.com/BooperNet/workbench/pull/26)). *Done when*
    it's merged and running in every workbench, and a real run can still open a
    PR. Direct writes to `main` are tested against GitHub in step 4.
-2. **Prepare for public repositories.** *Done when* all the technical
-   requirements above are met for `hello`, and a test shows its agents can't
-   read a reusable Claude credential.
+2. **Prepare for public repositories** (started:
+   [workbench#27](https://github.com/BooperNet/workbench/pull/27) and
+   [workbench#28](https://github.com/BooperNet/workbench/pull/28); the
+   secret checks and outside content filtering haven't started). *Done when* all
+   the technical requirements above are met for `hello`, a real headless run
+   there works with only the placeholder, and the old Claude token no longer
+   works.
 3. **Release gate:** `deploy`, the release bot, the deployer, and replacements
    for the unsafe update paths. *Done when* `hello` can be released and rolled
    back, and nothing unapproved can be deployed by `update.sh` or a restart.
@@ -280,5 +316,10 @@ gateways, repository visibility and production.
 - **Agents can push to each other's `wb/*` branches** in repositories they can
   write to. The merge bot only merges the exact commit that was tested.
 - **Public leaks can't be undone.** Limiting what workbenches can read is the
-  main protection.
+  main protection. The leak check mainly catches accidents.
+- **Interactive agents can read their claude.ai login**, also when they have
+  public repositories. The user accepted this on 2026-12-01.
+- **The gateway can read headless runs' Claude traffic**, because it adds the
+  token. It doesn't log or store the content. Agents can still use up Claude
+  quota.
 - **A compromised control plane can bypass the release process** (see above).
