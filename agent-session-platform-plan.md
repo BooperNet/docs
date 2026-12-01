@@ -199,9 +199,10 @@ HTTPS and `gh` work unchanged.
 - The gateway also blocks GitHub requests that seem to contain a credential.
   Repeated blocked attempts lock the workbench until the user unlocks it on the
   Mac ([workbench#27](https://github.com/BooperNet/workbench/pull/27)).
-- Private repositories on the Free plan can't have rulesets on `main`, so today
-  the gateway is the only technical control there. Rulesets are part of the
-  delivery plan.
+- All repositories are public. On `main` in every one except `infra`, GitHub
+  requires PRs and blocks force pushes and deletion, also for admins. It doesn't
+  limit who can merge yet, so only the gateway stops agents from merging. The
+  delivery plan adds the rest.
 
 Limits, which need a fallback:
 
@@ -508,9 +509,10 @@ scheduled run after a merge, and trying the UI on a phone.
 ### Autonomous delivery (started)
 
 This comes before Phase 6. Its steps and exit tests are in the
-[delivery plan](autonomous-delivery-plan.md#build-order). The gateway's write
-allowlist, leak check, kill switch and Claude token injection have been running
-since 2026-12-01 ([workbench#26](https://github.com/BooperNet/workbench/pull/26), [workbench#27](https://github.com/BooperNet/workbench/pull/27) and [workbench#28](https://github.com/BooperNet/workbench/pull/28)).
+[delivery plan](autonomous-delivery-plan.md#build-order). These have been running
+since 2026-12-01: the gateway's write allowlist ([workbench#26](https://github.com/BooperNet/workbench/pull/26)), the leak check and
+kill switch ([workbench#27](https://github.com/BooperNet/workbench/pull/27)), Claude token injection ([workbench#28](https://github.com/BooperNet/workbench/pull/28)) and the filter for
+outside content ([workbench#29](https://github.com/BooperNet/workbench/pull/29)). All repositories are public.
 
 ### Phase 6: Interactive workbenches
 
