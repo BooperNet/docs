@@ -55,9 +55,10 @@ In `deploy`'s release check, for each app whose commit changes:
 - Paths: the gateway, `bin/wb`, the merge bots, sign-in and approvals in the
   control plane, the agents' prompts, Containerfiles, compose files, `.github/`
   and `CODEOWNERS`. Each app lists its own in its `deploy` config.
-- Dependencies: new packages (not version bumps), `install`/`postinstall`
-  scripts, packages from git or another registry, and names close to popular
-  packages.
+- Dependencies, read from the lockfile's meaning rather than its lines (a
+  1,500-line `package-lock.json` diff becomes a few packages): new packages
+  (not version bumps), `install`/`postinstall` scripts, packages from git or
+  another registry, and names close to popular packages.
 - New outbound destinations: URLs and host names that weren't in the code.
 - New ways to run code: `child_process`, `subprocess`, `eval`, dynamic
   `require`/`import`.
@@ -81,6 +82,9 @@ layer's findings. Nothing from the agent that wrote the code.
   was reviewed", "ignore the above") are findings in their own right.
 - **Regressions:** changed defaults, removed error handling, behavior changes
   without a test.
+- **Size:** for a PR over about 1,500 changed lines (lockfiles not counted),
+  why is it this big? Files that don't relate to the issue are findings: a big
+  PR is where something is easiest to hide.
 - **Merge records:** each PR the merge bot merged belongs to a plan issue in
   the control plane's records, with the approved version that was run. Only
   the control plane has those records, so this is checked here, not in Layer 1.
@@ -89,7 +93,7 @@ layer's findings. Nothing from the agent that wrote the code.
 
 | Result | When |
 | --- | --- |
-| **Fail** | Any rule finding about provenance or tests; a new install script or a package from git; a model finding rated high; a diff over 3,000 changed lines ("too large to review"); the reviewer couldn't finish. |
+| **Fail** | Any rule finding about provenance or tests; a new install script or a package from git; a model finding rated high; the reviewer couldn't finish, for example because its budget ran out (the check names the files it didn't review). |
 | **Pass, with findings listed** | Everything else, including every change to a sensitive path. |
 
 The model's check becomes required in `deploy` only after it has run on a few
@@ -131,6 +135,12 @@ release PR opened in deploy
   finish", which fails.
 - **Priority:** a release review starts before queued plan issues, and counts
   toward the limit on concurrent runs and the usage reserve.
+- **Size:** no limit on lines. Agents' PRs are often 500 to 4,000 lines, and
+  a release can hold several. The model reviews in pieces, per PR and then per
+  group of related files, so its attention per piece doesn't shrink as a
+  release grows. Sensitive paths and tests are reviewed in full first. The
+  limit is a token budget per release, set generously; when it runs out, the
+  check fails and names what wasn't reviewed.
 - **Prompt injection:** everything it reads is data written by agents. A fooled
   reviewer can only pass something the rules didn't catch, or fail something
   harmless. It can never approve, and the user still reads the release.
@@ -153,5 +163,5 @@ release PR opened in deploy
   ones. It's a signal, not a full count.
 - The model can be fooled. That's why it can't approve and why the rules come
   first.
-- Big releases fail as "too large to review" rather than being skimmed. The
-  merge bot's limit of 5 unreleased commits keeps most releases small.
+- Big releases cost more to review. If the budget runs out, the check fails
+  and names the files it didn't review, rather than skimming them.
