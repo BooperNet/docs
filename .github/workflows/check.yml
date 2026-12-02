@@ -1,0 +1,73 @@
+# The `result` job is the check that the ruleset requires. Code from a PR only
+# runs in containers, never on the runner itself.
+name: check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  links:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Links between the documents work
+        run: |
+          podman run --rm -i --network none --read-only --tmpfs /tmp --cap-drop ALL \
+            --security-opt no-new-privileges -v "$PWD:/repo:ro" -w /repo \
+            docker.io/library/python:3.15-alpine@sha256:0f9552bb28711333da16915ec146f5e6bb44a7fdac9ced15dc17c2e0206346dd \
+            python3 -I - <<'PY'
+          import pathlib, re, sys
+          bad = []
+          for md in sorted(pathlib.Path(".").rglob("*.md")):
+              if any(p.startswith(".") for p in md.parts[:-1]):
+                  continue
+              text = re.sub(r"```.*?```|`[^`\n]*`", "", md.read_text(), flags=re.S)
+              for target in re.findall(r"\]\(<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\)", text):
+                  if re.match(r"[a-z][a-z0-9+.-]*:", target) or target.startswith("#"):
+                      continue
+                  path = (md.parent / target.split("#")[0]).resolve()
+                  if not path.is_relative_to(pathlib.Path.cwd()) or not path.exists():
+                      bad.append(f"{md}: {target}")
+          print("\n".join(bad) or "All links between the documents work.")
+          sys.exit(1 if bad else 0)
+          PY
+
+  workflows:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: actionlint (it also runs ShellCheck on the scripts)
+        run: |
+          podman run --rm --network none --read-only --tmpfs /tmp --cap-drop ALL \
+            --security-opt no-new-privileges -v "$PWD:/repo:ro" -w /repo \
+            docker.io/rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 \
+            -no-color .github/workflows/*.yml
+
+  # GitHub counts a skipped job as passing, so this one always runs, and needs
+  # every other job to succeed.
+  result:
+    if: always()
+    needs: [links, workflows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - env:
+          RESULTS: ${{ toJSON(needs.*.result) }}
+        run: jq -e 'length > 0 and all(.[]; . == "success")' <<<"$RESULTS"
