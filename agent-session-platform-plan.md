@@ -135,12 +135,12 @@ guess. Resuming a headless session interactively through Remote Control
   ([workbench#28](https://github.com/BooperNet/workbench/pull/28)). To do that, it decrypts headless runs' traffic to
   `api.anthropic.com`, but doesn't log or store its content.
 - **Interactive:** Remote Control rejects that token and requires a full
-  claude.ai login. The control plane provides a **login console**: a browser
-  terminal (for example xterm.js over a WebSocket) attached through the
-  Podman exec API to `claude auth login` in the workbench. The user opens the
-  login URL on their phone and pastes the code back. The console runs only the
-  login command and the first-run Remote Control prompts, never a general
-  shell.
+  claude.ai login. The control plane provides a **login console**. It isn't a
+  terminal: `claude auth login` works without one, so the control plane runs
+  only that command in the workbench, shows its link only if it is claude.ai's
+  authorize page, and sends back nothing but the code the user pastes.
+  Remote Control's first-run prompts are shown as untrusted text and answered
+  with a fixed set of keys, never typed text.
 - The login lives in the workbench's home volume and survives restarts.
   Whether one login can be shared across workbenches without the refresh
   tokens invalidating each other is untested.
@@ -516,10 +516,14 @@ since 2026-12-01: the gateway's write allowlist ([workbench#26](https://github.c
 kill switch ([workbench#27](https://github.com/BooperNet/workbench/pull/27)), Claude token injection ([workbench#28](https://github.com/BooperNet/workbench/pull/28)) and the filter for
 outside content ([workbench#29](https://github.com/BooperNet/workbench/pull/29)). All repositories are public.
 
-### Phase 6: Interactive workbenches
+### Phase 6: Interactive workbenches (in progress)
 
 - Login console; interactive workbenches, standalone or linked to a plan,
   created from the control plane.
+- [workbench#64](https://github.com/BooperNet/workbench/pull/64): standalone
+  interactive workbenches from the panel, the login console, and the request
+  tools (including previews) in interactive sessions. Linking one to a plan
+  comes later.
 - **Exit:** an interactive workbench can be created and logged in to entirely
   from the phone.
 
