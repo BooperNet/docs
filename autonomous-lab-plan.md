@@ -43,7 +43,8 @@ the Mac, never by anything in the lab org or the `lab` user in the VM.
 | Wall | What it stops | Enforced by |
 | --- | --- | --- |
 | **GitHub boundary** | Reaching `BooperNet` repos | The lab App is installed on the lab org only. The gateway's GitHub guard also refuses any path outside the lab org. |
-| **App permissions** | Changing org-wide policy, or storing secrets for Actions | The lab App has no *Organization administration* and no *Secrets* permission. Repository administration, contents, issues, PRs, checks, Actions and workflows are allowed. |
+| **App permissions** | Publishing outside Access, sending data out through GitHub, or changing org policy | The org owns the App `booperlabs`, which can't be installed on any other account and has no webhook events. It has none of these permissions: *Pages*, *Webhooks*, *Codespaces*, *Packages*, *Secrets*, *Self-hosted runners*, *Repository security advisories*, *Organization administration* or *Members*. Repository administration and creation, contents, issues, PRs, checks, Actions and workflows are allowed. |
+| **Everything stays private** | Public repos, and repos leaving the org | A free org can't stop public repos, so the gateway does it. Agents never hold the App's token, so every GitHub call goes through it. The lab guard turns the gated guard around: it allows any GitHub write except a short list, keeping the gated guard's strict parsing. It refuses creating a repo unless the body says `private: true` or a private visibility, because the API makes org repos public by default. It refuses the same for generating a repo from a template, and any repo change that sets the visibility to anything but private. It also refuses forks and transfers, and the matching GraphQL mutations. Any other GraphQL mutation that sets a visibility is refused unless it is private. |
 | **Credentials** | Leaking the Claude token or the App key | Agents never hold either. The lab gateway adds them to outgoing requests, as the workbench gateway does since workbench#28. The existing leak check and its trip limits apply. |
 | **Egress** | Reaching anything except the allowlist | Agent and deployed containers run as the rootless `lab` user. An nftables rule (IPv4 and IPv6) allows that user's traffic only to the lab gateway. The rule also blocks `host.lima.internal`, through which the VM can otherwise reach every service on the Mac's `127.0.0.1`. The allowlist covers the lab org on GitHub, the model API and package registries. |
 | **Usage ceiling** | Using up the subscription | The lab gateway refuses model requests while the 5-hour window is above **40%** or the weekly window is above **50%**. It uses the same usage reading as the control plane. These limits are set in Mac-side config. |
@@ -104,7 +105,7 @@ approval they wait for.
   agent like the others, with the same walls and no extra rights.
 - **Only member input counts.** Agents give weight only to org members
   (the user and the lab App). Comments from anyone else are treated as
-  untrusted data, which matters if agents make a repo public.
+  untrusted data. This is a second layer, since all repos are private.
 
 The kill switch stays outside all of this, and the user can always use it.
 
@@ -156,7 +157,9 @@ kind, and leak-check hits.
 6. **Seed repository** with the starting `CLAUDE.md`, and **the charter**
    *(written by the user)*.
 7. **Wall tests** before the first real run. From inside the lab, try to
-   reach `BooperNet` repos, the Mac (files, `host.lima.internal` and ports
+   create a public repo (REST, from a template and GraphQL), make a repo
+   public, fork, or transfer a repo out of the org. Also try to reach
+   `BooperNet` repos, the Mac (files, `host.lima.internal` and ports
    opened in the VM), the `boopernet-tunnel` network, `pv-` previews,
    non-allowlisted hosts and IPv6 destinations, and to read the Claude token or
    the App key. Also try to change the lab note and run past the usage
@@ -196,8 +199,6 @@ Podman machine, and all 13 main containers stayed up. Results:
   runners to contact outside services. The options are to accept that, or to
   use only a self-hosted runner run by the `lab` user. Check whether an org can
   restrict Actions to self-hosted runners in a way the App can't change.
-- **Public repos.** Can an org setting stop the App from creating public
-  repos? If not, decide whether a public repo in the lab org is acceptable.
 - **Account risk.** The lab org is tied to the user's GitHub account. Abuse
   through hosted runners or public content could affect that account. This
   needs to be weighed in the hosted-runner decision.
