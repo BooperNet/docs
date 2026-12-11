@@ -10,7 +10,10 @@ That plan keeps people in the loop by putting **gates inside the process**:
 approved issues, protected files and release PRs. The lab has no gates. It
 relies on **walls around the outside** that agents can't reach or change.
 
-**Status (2026-12-10):** proposed. Nothing is built yet.
+**Status (2026-12-11):** build steps 1–4 are done, in workbench#68 (not merged
+yet). The org and App exist. The lab VM runs and passes its wall checks and
+probes, and the gateway, heartbeat and kill switch are deployed. The lab is
+**stopped** and waits for the charter. Steps 5–8 are still to do.
 
 ## Question being tested
 
@@ -47,11 +50,11 @@ the Mac, never by anything in the lab org or the `lab` user in the VM.
 | **Everything stays private** | Public repos, and repos leaving the org | A free org can't stop public repos, so the gateway does it. Agents never hold the App's token, so every GitHub call goes through it. The lab guard turns the gated guard around: it allows any GitHub write except a short list, keeping the gated guard's strict parsing. It refuses creating a repo unless the body says `private: true` or a private visibility, because the API makes org repos public by default. It refuses the same for generating a repo from a template, and any repo change that sets the visibility to anything but private. It also refuses forks and transfers, and the matching GraphQL mutations. Any other GraphQL mutation that sets a visibility is refused unless it is private. |
 | **Credentials** | Leaking the Claude token or the App key | Agents never hold either. The lab gateway adds them to outgoing requests, as the workbench gateway does since workbench#28. The existing leak check and its trip limits apply. |
 | **Egress** | Reaching anything except the allowlist | Agent and deployed containers run as the rootless `lab` user. An nftables rule (IPv4 and IPv6) allows that user's traffic only to the lab gateway. The rule also blocks `host.lima.internal`, through which the VM can otherwise reach every service on the Mac's `127.0.0.1`. The allowlist covers the lab org on GitHub, the model API and package registries. |
-| **Usage ceiling** | Using up the subscription | The lab gateway refuses model requests while the 5-hour window is above **40%** or the weekly window is above **50%**. It uses the same usage reading as the control plane. These limits are set in Mac-side config. |
+| **Usage ceiling** | Using up the subscription | The lab gateway refuses model requests while the 5-hour window is at or above **50%**, or the weekly window at or above **75%**, until it resets. It reads the usage from the `anthropic-ratelimit-unified-*` headers on model replies (confirmed with the subscription token, 2026-12-11), and fails closed if they're missing. The limits are set in Mac-side config. |
 | **Concurrency** | Starting too many runs at once | The heartbeat (below) starts at most **2** lab runs at a time. |
 | **Exposure** | Anyone except the user seeing what agents ship | The existing `*.boopernet.dev` Access app. cloudflared checks its token before forwarding anything. The preview router, which lives in the main stack, decides which `lab-` names go to the lab. |
 | **Host access** | Reading Mac files, or opening ports on the Mac | The Lima config has no mounts (`--mount-none`) and ignores every port forward except the ingress port. |
-| **Kill switch** | Anything at all | `lab stop` on the Mac stops the heartbeat and the gateway, which cuts all egress and model access at once. `limactl stop lab` stops the whole VM. `lab destroy` deletes the VM. Deleting the org is manual. |
+| **Kill switch** | Anything at all | `lab stop` on the Mac stops the runs, the heartbeat and the gateway, which cuts all egress and model access at once. `limactl stop lab` stops the whole VM. `lab destroy` deletes the VM. Deleting the org is manual. |
 
 Root in the lab VM belongs to the Mac side: the gateway (in root's Podman), the
 nftables rules and the heartbeat. `bin/lab` reaches them with
